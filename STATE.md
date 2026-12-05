@@ -21,7 +21,7 @@ Snapshot, rewritten in place. Last updated 2026-12-05.
 
 ## Not verified
 
-- The window has never been driven on a desktop; nothing tests the page beyond Biome and `tsc --checkJs`.
+- The page is driven in Chromium and WebKit by `e2e/` against a fake Rust side (`e2e/fake-tauri.js`); the real app with its Rust side has never been driven on a desktop.
 - macOS and Linux builds not run on hardware.
 - `release.yml` has never run: it needs the release key (`OPEN_ITEMS.md`).
 
