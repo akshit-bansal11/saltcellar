@@ -13,3 +13,4 @@ Deferred, accepted or unprovisioned work. An entry is **deleted** when done, nev
 | `site/` describes the 1.x app | The website was kept as-is; its copy names AES-256-GCM and the 1.x format | Update the site's copy when 1.0.0 is released | 2026-12-05 |
 | No CSV/.env importer | Only 1.x `.lokey` files are imported | Add one if a backup in another format must come in | 2026-12-05 |
 | `windows-sys` held at 0.61.2 (latest 0.101.0) | The version 1.x's clipboard and dialog code was proven on | Let Dependabot move it with a CI run on Windows | 2026-12-05 |
+| Temporary "Start from a Saltcellar 1.x file (.lokey)" link on the setup screen | Added for the maintainer to move the 1.x vault into a new vault and re-export it as `.saltcellar`; Settings → Import already covers 1.x files | Delete `legacyStartFlow` and its link in `ui/gates.js` before the signed 1.0.0 release | 2026-12-05 |

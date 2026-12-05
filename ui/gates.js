@@ -3,7 +3,7 @@
 import * as api from "./api.js";
 import { askDialog } from "./dialogs.js";
 import { alertLine, field, h, icon, run } from "./dom.js";
-import { byId, hooks, sayError, state } from "./state.js";
+import { byId, hooks, say, sayError, state } from "./state.js";
 
 const FOOTNOTE =
   "Encrypted on this computer with XChaCha20-Poly1305 and Argon2id. Nothing leaves it.";
@@ -268,6 +268,63 @@ async function restoreFlow() {
   if (ok && out.opened) await hooks.enter(out.opened);
 }
 
+// TEMPORARY for the test build: start the new vault from a 1.x .lokey file, so it can be
+// re-exported as a .saltcellar backup. Remove before the signed 1.0.0 release (OPEN_ITEMS.md).
+async function legacyStartFlow() {
+  /** @type {string | null} */
+  let path;
+  try {
+    path = await api.chooseFile("legacy");
+  } catch (err) {
+    sayError(api.messageOf(err));
+    return;
+  }
+  if (!path) return;
+  const out = {
+    created: /** @type {api.Opened | null} */ (null),
+    report: /** @type {api.Imported | null} */ (null),
+  };
+  await askDialog({
+    title: "Start from a Saltcellar 1.x file",
+    intro: `File: ${path}. Saltcellar creates a new vault with a recovery key, then imports this file into it. The file itself is only read.`,
+    fields: [
+      { label: "Password of the 1.x file", type: "password", autocomplete: "current-password" },
+      {
+        label: "New master password",
+        type: "password",
+        autocomplete: "new-password",
+        policy: true,
+        hint: "At least 15 characters. Saltcellar rejects passwords found in known leaks.",
+      },
+      { label: "Confirm new master password", type: "password", autocomplete: "new-password" },
+    ],
+    submitLabel: "Create and import",
+    busyLabel: "Working…",
+    work: async ([old = "", fresh = "", again = ""]) => {
+      if (!old) throw new Error("Enter the password of the 1.x file.");
+      if (!out.created) {
+        if (fresh !== again) throw new Error("The two new passwords do not match.");
+        out.created = await api.create(fresh, true);
+      }
+      // The vault exists now; a retry only repeats the import.
+      out.report = await api.importLegacy(old);
+    },
+  });
+  const { created, report } = out;
+  if (!created) return;
+  await hooks.enter({
+    snapshot: report?.snapshot ?? created.snapshot,
+    recoveryKey: created.recoveryKey,
+  });
+  if (report) {
+    say(
+      `Imported: added ${report.added}, replaced ${report.replaced}, kept ${report.kept}, skipped ${report.skipped}.`,
+    );
+  } else {
+    sayError("The vault was created, but the import did not finish. Try again in Settings → Import.");
+  }
+}
+
 /**
  * @param {string} name
  * @param {string} title
@@ -317,6 +374,12 @@ export function renderSetup() {
   const submit = h("button", { type: "submit", class: "btn btn-primary btn-wide" }, "Create vault");
   const restore = h("button", { type: "button", class: "link" }, "Restore from a backup…");
   restore.addEventListener("click", () => void restoreFlow());
+  const fromLegacy = h(
+    "button",
+    { type: "button", class: "link" },
+    "Start from a Saltcellar 1.x file (.lokey)…",
+  );
+  fromLegacy.addEventListener("click", () => void legacyStartFlow());
 
   const legacy = state.status?.legacyPath
     ? h(
@@ -347,6 +410,7 @@ export function renderSetup() {
     error,
     h("div", { class: "form-actions" }, submit),
     h("p", { class: "form-aside" }, restore),
+    h("p", { class: "form-aside" }, fromLegacy),
   );
   form.addEventListener("submit", (event) => {
     event.preventDefault();
