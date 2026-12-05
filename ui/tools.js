@@ -11,8 +11,6 @@ import { copyText, hooks, MOD, projectNames, say, sayError, state } from "./stat
  *   match?: (event: KeyboardEvent) => boolean, run?: (event?: KeyboardEvent) => void }} Command
  */
 
-
-
 /**
  * @param {string} key
  * @returns {string}
@@ -27,11 +25,7 @@ function keyLabel(key) {
  * @returns {HTMLElement}
  */
 function keyChips(keys) {
-  return h(
-    "span",
-    { class: "chips" },
-    ...keys.map((key) => h("kbd", {}, keyLabel(key))),
-  );
+  return h("span", { class: "chips" }, ...keys.map((key) => h("kbd", {}, keyLabel(key))));
 }
 
 /** @param {string} text */
@@ -71,7 +65,13 @@ export function openGenerator(onUse) {
   const current = { value: "" };
 
   const range = h("input", { type: "range", min: "8", max: "128", value: "20" });
-  const number = h("input", { type: "number", min: "8", max: "128", value: "20", inputmode: "numeric" });
+  const number = h("input", {
+    type: "number",
+    min: "8",
+    max: "128",
+    value: "20",
+    inputmode: "numeric",
+  });
   const output = h("output", { class: "gen-value" });
   const strength = h("p", { class: "gen-strength" });
   const meter = h("meter", { min: "0", max: "160", "aria-hidden": "true" });
@@ -290,7 +290,11 @@ async function recoveryFlow(on) {
   const out = { key: /** @type {string | null} */ (null) };
   const replacing = on && Boolean(state.snapshot?.hasRecovery);
   const ok = await askDialog({
-    title: on ? (replacing ? "Replace recovery key" : "Turn on recovery key") : "Turn off recovery key",
+    title: on
+      ? replacing
+        ? "Replace recovery key"
+        : "Turn on recovery key"
+      : "Turn off recovery key",
     intro: on
       ? "You will get a new recovery key, shown once. Any older recovery key stops working."
       : "Without a recovery key, a forgotten master password cannot be recovered by anyone.",
@@ -494,7 +498,8 @@ export async function openPalette(commands) {
   const items = [];
   for (const command of commands) {
     const run = command.run;
-    if (command.palette && run) items.push({ label: command.label, keys: command.keys, run: () => run() });
+    if (command.palette && run)
+      items.push({ label: command.label, keys: command.keys, run: () => run() });
   }
   for (const [index, name] of projectNames().entries()) {
     items.push({
@@ -515,7 +520,12 @@ export async function openPalette(commands) {
     spellcheck: "false",
     placeholder: "Type a command",
   });
-  const list = h("ul", { role: "listbox", id: listId, class: "palette-list", "aria-label": "Commands" });
+  const list = h("ul", {
+    role: "listbox",
+    id: listId,
+    class: "palette-list",
+    "aria-label": "Commands",
+  });
   /** @type {typeof items} */
   let shown = [];
   let active = 0;
@@ -525,7 +535,9 @@ export async function openPalette(commands) {
     shown = items.filter((item) => item.label.toLowerCase().includes(query));
     active = Math.max(0, Math.min(active, shown.length - 1));
     if (shown.length === 0) {
-      list.replaceChildren(h("li", { class: "palette-empty", role: "presentation" }, "No command matches."));
+      list.replaceChildren(
+        h("li", { class: "palette-empty", role: "presentation" }, "No command matches."),
+      );
       input.removeAttribute("aria-activedescendant");
       return;
     }
@@ -581,4 +593,3 @@ export async function openPalette(commands) {
   input.focus();
   await m.closed;
 }
-

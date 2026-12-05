@@ -86,10 +86,7 @@ export async function confirmDialog(spec) {
     confirmed = true;
     m.close();
   });
-  m.body.append(
-    h("p", {}, spec.message),
-    h("div", { class: "dialog-actions" }, cancel, confirm),
-  );
+  m.body.append(h("p", {}, spec.message), h("div", { class: "dialog-actions" }, cancel, confirm));
   // The safe choice has focus, so a stray Enter never confirms a deletion.
   cancel.focus();
   await m.closed;

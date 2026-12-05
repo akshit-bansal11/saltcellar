@@ -6,6 +6,8 @@ import { alertLine, button, h, icon, run } from "./dom.js";
 import {
   byId,
   copyText,
+  DEFAULT_PROJECT,
+  dateOf,
   formatDate,
   hideRevealed,
   hooks,
@@ -13,14 +15,12 @@ import {
   MOD,
   projectNames,
   REVEAL_MS,
-  startClipboard,
   sameName,
   say,
   sayError,
   showValue,
+  startClipboard,
   state,
-  dateOf,
-  DEFAULT_PROJECT,
 } from "./state.js";
 import { importFlow, openGenerator, openSettings } from "./tools.js";
 
@@ -321,7 +321,12 @@ function paintRows() {
   const rows = visibleRows();
   const editing = state.editing;
   const nodes = rows.map((row) => {
-    if (editing && view?.editRow && row.key === editing.key && sameName(row.project, editing.project)) {
+    if (
+      editing &&
+      view?.editRow &&
+      row.key === editing.key &&
+      sameName(row.project, editing.project)
+    ) {
       return view.editRow;
     }
     return rowEl(row);
@@ -364,7 +369,9 @@ function paintRows() {
 
 function paintProjects() {
   if (!view) return;
-  const counts = new Map((state.snapshot?.projects ?? []).map((p) => [p.name.toLowerCase(), p.count]));
+  const counts = new Map(
+    (state.snapshot?.projects ?? []).map((p) => [p.name.toLowerCase(), p.count]),
+  );
   const items = projectNames().map((name) => {
     const count = counts.get(name.toLowerCase()) ?? 0;
     const current = sameName(name, state.project);
@@ -397,7 +404,11 @@ function paintBanner() {
     view.banner.replaceChildren();
     return;
   }
-  const start = h("button", { type: "button", class: "btn btn-primary" }, "Import your Saltcellar 1.x vault");
+  const start = h(
+    "button",
+    { type: "button", class: "btn btn-primary" },
+    "Import your Saltcellar 1.x vault",
+  );
   start.addEventListener("click", () => void importFlow("found-legacy"));
   const later = h("button", { type: "button", class: "btn" }, "Not now");
   later.addEventListener("click", () => {
@@ -919,7 +930,10 @@ hooks.applySnapshot = (snapshot) => {
     if (!row || row.updated !== shown.updated) hideRevealed();
   }
   const editing = state.editing;
-  if (editing && !snapshot.rows.some((r) => r.project === editing.project && r.key === editing.key)) {
+  if (
+    editing &&
+    !snapshot.rows.some((r) => r.project === editing.project && r.key === editing.key)
+  ) {
     say(`${editing.key} was removed elsewhere, so the edit was cancelled.`);
     state.editing = null;
     if (view) view.editRow = null;

@@ -169,7 +169,11 @@ function renderRecover() {
     autocomplete: "new-password",
   });
   const error = alertLine();
-  const submit = h("button", { type: "submit", class: "btn btn-primary btn-wide" }, "Recover vault");
+  const submit = h(
+    "button",
+    { type: "submit", class: "btn btn-primary btn-wide" },
+    "Recover vault",
+  );
   const back = h("button", { type: "button", class: "link" }, "Back to unlock");
   back.addEventListener("click", renderUnlock);
 
@@ -248,7 +252,11 @@ async function restoreFlow() {
     title: "Restore from a backup",
     intro: `File: ${path}`,
     fields: [
-      { label: "Master password of the backup", type: "password", autocomplete: "current-password" },
+      {
+        label: "Master password of the backup",
+        type: "password",
+        autocomplete: "current-password",
+      },
     ],
     submitLabel: "Restore",
     busyLabel: "Restoring…",
