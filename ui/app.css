@@ -132,11 +132,6 @@ main {
   overflow: auto;
 }
 
-main:focus,
-h1:focus {
-  outline: none;
-}
-
 h1,
 h2,
 h3,
@@ -148,6 +143,11 @@ h1 {
   font-size: var(--text-title);
   line-height: var(--line-title);
   font-weight: 600;
+}
+
+main:focus,
+h1:focus {
+  outline: none;
 }
 
 h2 {
@@ -879,6 +879,31 @@ input[aria-invalid="true"] {
   padding: 0 var(--gutter) var(--gutter);
 }
 
+/* The shortcut list's table, here so the keys table's stronger row rules come after it. */
+.shortcut-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.shortcut-table tr {
+  border-bottom: 1px solid var(--rule);
+}
+
+.shortcut-table th,
+.shortcut-table td {
+  height: 36px;
+  padding: 0;
+  font-weight: 400;
+}
+
+.shortcut-table th {
+  text-align: left;
+}
+
+.shortcut-table td {
+  text-align: right;
+}
+
 /* ---- The keys table ------------------------------------------------------------------ */
 
 .keys {
@@ -1319,30 +1344,6 @@ input[aria-invalid="true"] {
 
 .shortcut-groups h3 {
   margin-bottom: var(--space-1);
-}
-
-.shortcut-table {
-  width: 100%;
-  border-collapse: collapse;
-}
-
-.shortcut-table tr {
-  border-bottom: 1px solid var(--rule);
-}
-
-.shortcut-table th,
-.shortcut-table td {
-  height: 36px;
-  padding: 0;
-  font-weight: 400;
-}
-
-.shortcut-table th {
-  text-align: left;
-}
-
-.shortcut-table td {
-  text-align: right;
 }
 
 .dialog-palette .dialog-body {

@@ -51,11 +51,7 @@ function gate(title, lede, ...content) {
       h(
         "div",
         { class: "gate-claim" },
-        h(
-          "p",
-          { class: "gate-claim-lead" },
-          "Keys for your projects, encrypted on this computer.",
-        ),
+        h("p", { class: "gate-claim-lead" }, "Keys for your projects, encrypted on this computer."),
         h("p", {}, "No account and no cloud. Saltcellar never connects to the internet."),
       ),
       h(
