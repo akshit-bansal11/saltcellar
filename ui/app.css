@@ -572,7 +572,7 @@ input[aria-invalid="true"] {
   grid-template-rows: auto minmax(0, 1fr) auto;
   grid-template-areas:
     "brand main"
-    ". main"
+    "claim main"
     "facts main";
   min-height: 100%;
 }
@@ -580,6 +580,26 @@ input[aria-invalid="true"] {
 .gate-brand {
   grid-area: brand;
   padding: var(--space-4) var(--gutter);
+}
+
+.gate-claim {
+  grid-area: claim;
+  align-self: center;
+  max-width: 340px;
+  padding: 0 var(--gutter);
+  color: var(--muted);
+}
+
+.gate-claim p {
+  margin: var(--space-2) 0 0;
+}
+
+.gate-claim .gate-claim-lead {
+  margin: 0;
+  color: var(--text);
+  font-size: var(--text-title);
+  font-weight: 600;
+  line-height: var(--line-title);
 }
 
 .gate-main {
@@ -774,6 +794,10 @@ input[aria-invalid="true"] {
 .shortcut-hint {
   display: inline-flex;
   flex: none;
+}
+
+.palette-btn .icon {
+  display: none;
 }
 
 .topbar-actions {
@@ -1396,6 +1420,11 @@ input[aria-invalid="true"] {
     background: var(--sheet);
   }
 
+  /* narrow: the form needs the room; the facts below still say what protects the vault */
+  .gate-claim {
+    display: none;
+  }
+
   .vault {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -1434,6 +1463,20 @@ input[aria-invalid="true"] {
   .topbar .btn-label,
   .topbar .shortcut-hint {
     display: none;
+  }
+
+  .topbar .palette-btn .icon {
+    display: inline-block;
+  }
+
+  /* narrow: the label leaves the screen but stays the button's name */
+  .topbar .palette-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
   }
 
   .sheet {

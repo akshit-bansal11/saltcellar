@@ -72,8 +72,8 @@ export function openGenerator(onUse) {
   const error = alertLine();
 
   const setDefs = /** @type {const} */ ([
-    ["upper", "Uppercase letters (A to Z)"],
-    ["lower", "Lowercase letters (a to z)"],
+    ["upper", "Uppercase (A to Z)"],
+    ["lower", "Lowercase (a to z)"],
     ["digits", "Digits (0 to 9)"],
     ["symbols", "Symbols"],
   ]);

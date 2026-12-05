@@ -998,11 +998,12 @@ export function renderVault() {
     {
       type: "button",
       class: "btn btn-quiet palette-btn",
-      "aria-label": "Command palette",
       title: `Command palette (${MOD}+K)`,
     },
+    // Wide: "Commands" and the keys, both in the name (WCAG 2.5.3). Narrow: the icon alone.
     icon("command"),
-    h("span", { class: "shortcut-hint", "aria-hidden": "true" }, keyChips(["Mod", "K"])),
+    h("span", { class: "palette-label" }, "Commands"),
+    h("span", { class: "shortcut-hint" }, keyChips(["Mod", "K"])),
   );
   palette.addEventListener("click", () => void openPalette(commands));
   const lock = button({ icon: "lock", label: "Lock" });

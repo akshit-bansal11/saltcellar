@@ -50,6 +50,16 @@ function gate(title, lede, ...content) {
       h("div", { class: "gate-brand" }, brand()),
       h(
         "div",
+        { class: "gate-claim" },
+        h(
+          "p",
+          { class: "gate-claim-lead" },
+          "Keys for your projects, encrypted on this computer.",
+        ),
+        h("p", {}, "No account and no cloud. Saltcellar never connects to the internet."),
+      ),
+      h(
+        "div",
         { class: "gate-main" },
         h("div", { class: "gate-form" }, heading, h("p", { class: "lede" }, lede), ...content),
       ),
