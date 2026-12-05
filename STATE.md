@@ -6,7 +6,7 @@ Snapshot, rewritten in place. Last updated 2026-12-05.
 
 - **Saltcellar 1.0.0, rebuilt from scratch**, on branch `rebuild`; pull request to `main` open, not merged. The 1.x app is tag `legacy-1.1.0-final` and branch `legacy`.
 - Stack (detected and recorded in `TECH-STACK.md`): Rust workspace (`crates/saltcellar-core`, `crates/saltcellar-sign`, `app` on Tauri 2.13), plain-JS page in `ui/`. Design: `docs/DESIGN.md`.
-- CI run 47496835084 on `rebuild`: all 13 jobs green: gate, Windows and macOS tests, cargo-deny, fuzz, benchmarks, builds for Windows, macOS and Linux, signer builds, gitleaks.
+- CI run 47504720144 on `rebuild`: all 14 jobs green: gate, Windows and macOS tests, cargo-deny, fuzz, benchmarks, page journeys (130 runs: 65 tests × Chromium and WebKit), builds for Windows, macOS and Linux, signer builds, gitleaks.
 - `main`'s branch protection requires `gate (lint, types, tests)` (read from the GitHub API 2026-12-05); `ci.yml` has a job with that exact name.
 
 ## Measured (CI, ubuntu-22.04, run 47496835084)
