@@ -91,9 +91,11 @@ impl Inner {
         snapshot
     }
 
-    fn take_chosen(&mut self) -> Result<PathBuf, Failure> {
+    /// The chosen file stays chosen until its password works, so a typo does
+    /// not send the person back to the file dialog.
+    fn chosen(&self) -> Result<PathBuf, Failure> {
         self.chosen
-            .take()
+            .clone()
             .ok_or_else(|| Failure::io("Choose a file first."))
     }
 }
@@ -247,8 +249,9 @@ fn restore(state: State<'_, AppState>, master: String) -> Result<Opened, Failure
 }
 
 fn restore_with(inner: &mut Inner, master: &str) -> Result<Opened, Failure> {
-    let backup = inner.take_chosen()?;
+    let backup = inner.chosen()?;
     let (session, recovery_key) = inner.store()?.restore(&backup, master)?;
+    inner.chosen = None;
     Ok(Opened {
         snapshot: inner.enter(session),
         recovery_key: recovery_key.map(shown),
@@ -259,10 +262,11 @@ fn restore_with(inner: &mut Inner, master: &str) -> Result<Opened, Failure> {
 #[tauri::command(async)]
 fn import_legacy(state: State<'_, AppState>, backup_password: String) -> Result<Imported, Failure> {
     let mut inner = state.lock();
-    let backup = inner.take_chosen()?;
+    let backup = inner.chosen()?;
     let session = inner.session()?;
     let report = session.import_legacy(&backup, &backup_password)?;
     let snapshot = Snapshot::new(session);
+    inner.chosen = None;
     inner.mark_seen();
     Ok(Imported::new(snapshot, report))
 }
