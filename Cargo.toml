@@ -14,7 +14,7 @@ repository = "https://github.com/akshit-bansal11/saltcellar"
 # Every version below was read from crates.io on 2026-12-05; docs/DESIGN.md
 # lists each crate's licence, audit status and the alternatives rejected.
 [workspace.dependencies]
-saltcellar-core = { path = "crates/saltcellar-core" }
+saltcellar-core = { path = "crates/saltcellar-core", version = "1.0.0" }
 # Vault cipher.
 chacha20poly1305 = "0.11.0"
 # Password and recovery-key KDF.

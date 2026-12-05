@@ -1,6 +1,9 @@
-# Resolves Cargo.lock on a runner and commits it to the branch it ran on.
-# The maintainer's machine runs no Rust toolchain, so any Cargo.toml change is
-# followed by dispatching this on the branch: gh workflow run lockfile.yml --ref <branch>
+# Mechanical housekeeping on a runner, committed back to the branch it ran on:
+# resolves Cargo.lock and applies rustfmt. The maintainer's machine runs no Rust
+# toolchain, so after a Cargo.toml change or a formatting failure in the gate:
+#   gh workflow run lockfile.yml --ref <branch>
+# (The file keeps its old name: workflow_dispatch only sees workflows that exist
+# on the default branch.)
 name: lockfile
 on: workflow_dispatch
 permissions:
@@ -15,15 +18,19 @@ jobs:
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable branch, 2026-09-27
         with:
           toolchain: stable
-      - run: cargo generate-lockfile
-      - name: Commit the lockfile if it changed
+          components: rustfmt
+      # An existing lock only gains what Cargo.toml added; nothing else moves.
+      - run: if [ -f Cargo.lock ]; then cargo update --workspace; else cargo generate-lockfile; fi
+      - run: cargo fmt --all
+      - name: Commit if anything changed
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -u
           git add Cargo.lock
           if git diff --cached --quiet; then
-            echo "Cargo.lock unchanged"
+            echo "nothing to commit"
           else
-            git commit -m "build: regenerate Cargo.lock"
+            git commit -m "style: cargo fmt and regenerate Cargo.lock"
             git push
           fi

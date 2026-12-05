@@ -143,7 +143,7 @@ pub fn new_recovery_key() -> (Zeroizing<[u8; RECOVERY_BYTES]>, Zeroizing<String>
 
 fn encode_recovery_key(bytes: &[u8; RECOVERY_BYTES]) -> Zeroizing<String> {
     fn push(text: &mut String, written: &mut usize, value: u32) {
-        if *written > 0 && *written % 4 == 0 {
+        if *written > 0 && (*written).is_multiple_of(4) {
             text.push('-');
         }
         text.push(char::from(CROCKFORD[(value & 31) as usize]));

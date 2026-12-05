@@ -51,7 +51,10 @@ pub fn generate() -> (Zeroizing<String>, String) {
     (Zeroizing::new(to_hex(&secret)), to_hex(&public))
 }
 
-fn seeds(secret: &[u8]) -> Result<(Zeroizing<[u8; SEED_LEN]>, Zeroizing<[u8; SEED_LEN]>)> {
+/// A wiped 32-byte seed.
+type Seed = Zeroizing<[u8; SEED_LEN]>;
+
+fn seeds(secret: &[u8]) -> Result<(Seed, Seed)> {
     if secret.len() != SECRET_LEN || &secret[..6] != SECRET_MAGIC {
         return Err(Error::BadSignature("That is not a Saltcellar release secret key."));
     }
@@ -167,7 +170,7 @@ pub fn to_hex(bytes: &[u8]) -> String {
 }
 
 pub fn from_hex(text: &str) -> Option<Vec<u8>> {
-    if text.len() % 2 != 0 || !text.is_ascii() {
+    if !text.len().is_multiple_of(2) || !text.is_ascii() {
         return None;
     }
     (0..text.len())
