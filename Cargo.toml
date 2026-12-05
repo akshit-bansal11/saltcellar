@@ -1,32 +1,45 @@
 [workspace]
 resolver = "3"
-members = ["crates/saltcellar-core", "src-tauri"]
+members = ["crates/saltcellar-core", "crates/saltcellar-sign", "app"]
+# cargo-fuzz needs nightly and its own lockfile; CI builds it separately.
+exclude = ["fuzz"]
 
 [workspace.package]
-version = "1.1.0"
+version = "1.0.0"
 edition = "2024"
-rust-version = "1.89"
+rust-version = "1.92"
 license = "MIT"
 repository = "https://github.com/akshit-bansal11/saltcellar"
 
+# Every version below was read from crates.io on 2026-12-05; docs/DESIGN.md
+# lists each crate's licence, audit status and the alternatives rejected.
 [workspace.dependencies]
-saltcellar-core = { path = "crates/saltcellar-core" }
-aes-gcm = { version = "0.11.1", default-features = false, features = ["aes", "alloc", "zeroize"] }
+saltcellar-core = { path = "crates/saltcellar-core", version = "1.0.0" }
+# Vault cipher.
+chacha20poly1305 = "0.11.0"
+# Password and recovery-key KDF.
 argon2 = { version = "0.6.0", default-features = false, features = ["alloc", "zeroize"] }
-# Pinned: 3.7.0 is under two weeks old. Dependabot moves it.
-arboard = { version = "=3.6.1", default-features = false }
+# Only to read Saltcellar 1.x backups in the importer; nothing new is sealed with it.
+aes-gcm = { version = "0.11.1", default-features = false, features = ["aes", "alloc", "zeroize"] }
 base64 = "0.23.1"
+# Release signatures: Ed25519 and ML-DSA-65, both required.
+ed25519-dalek = "3.0.0"
+ml-dsa = "0.1.2"
+sha2 = "0.11.3"
 getrandom = "0.4.3"
-hpke = { version = "0.14.1", default-features = false, features = ["alloc", "getrandom", "x25519", "aes"] }
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.151"
+serde_json = "1.0.154"
+zeroize = { version = "1.9.2", features = ["derive"] }
 windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation",
     "Win32_System_DataExchange",
     "Win32_System_Memory",
     "Win32_System_Ole",
 ] }
-zeroize = { version = "1.9.0", features = ["derive"] }
+arboard = { version = "3.7.0", default-features = false }
+proptest = "1.12.0"
+criterion = "0.8.2"
+tempfile = "3.27.0"
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
@@ -34,9 +47,9 @@ unsafe_op_in_unsafe_fn = "deny"
 [workspace.lints.clippy]
 all = { level = "deny", priority = -1 }
 
-# Argon2id at 64 MiB is the deliberate cost of every unlock. Unoptimised it
-# takes seconds, which would make `cargo test` crawl, so dependencies are always
-# built optimised. This changes build speed only, never the KDF parameters.
+# Argon2id at 128 MiB is the deliberate cost of every unlock. Unoptimised it
+# takes many seconds, so dependencies are built optimised even in tests. This
+# changes build speed only, never the KDF parameters.
 [profile.dev.package."*"]
 opt-level = 3
 

@@ -1,31 +1,31 @@
+//! Errors shown to the person using the app. No message ever carries a value,
+//! a key or a password: a decrypted body that fails to parse is reported as a
+//! fixed sentence, never with the parser's message, which can quote input.
+
 use std::{fmt, io, time::Duration};
 
 pub type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Debug)]
 pub enum Error {
-    /// No vault file exists yet.
     NoVault,
-    /// `create` was called but a vault already exists.
     VaultExists,
-    /// A password did not match. The caller should wait `wait` before
-    /// answering, which is what slows down guessing through the prompt.
+    /// The master password or recovery key did not open the vault. The caller
+    /// sleeps `wait` before answering, which slows guessing at the prompt.
     WrongPassword {
         attempts_left: u32,
         wait: Duration,
     },
-    /// Too many wrong passwords in a row.
     LockedOut {
         remaining: Duration,
     },
-    /// The vault was re-keyed by another process (the master password
-    /// changed), so the key held in memory no longer opens it. The holder
-    /// must unlock again.
+    /// The master password was changed by another window, so the key held in
+    /// memory no longer opens the file. Unlock again.
     Stale,
-    /// Recovery was asked for, but this vault has no recovery key.
     NoRecovery,
-    /// What was typed is not the shape of a recovery key at all.
     BadRecoveryKey,
+    /// The password typed for a Saltcellar 1.x backup did not open it.
+    WrongBackupPassword,
     NotFound {
         project: String,
         key: String,
@@ -33,45 +33,61 @@ pub enum Error {
     InvalidName(String),
     WeakPassword(String),
     TooLarge(String),
-    /// The file exists but is not a vault this build can read.
+    /// The file is not one this build can read, or it was modified.
     Corrupt(String),
     Unsupported(&'static str),
+    /// A release signature or checksum did not verify.
+    BadSignature(&'static str),
+    NoReleaseKey,
     Io(io::Error),
 }
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NoVault => write!(f, "no vault yet"),
-            Self::VaultExists => write!(f, "a vault already exists"),
+            Self::NoVault => write!(f, "There is no vault yet."),
+            Self::VaultExists => write!(f, "A vault already exists here."),
             Self::WrongPassword { attempts_left, .. } => write!(
                 f,
-                "wrong password, {attempts_left} attempt(s) left before a 15 minute lockout"
+                "Wrong password. {attempts_left} attempt(s) left before a 15-minute lock."
             ),
             Self::LockedOut { remaining } => {
                 let secs = remaining.as_secs();
                 write!(
                     f,
-                    "locked after too many wrong passwords, try again in {}m {}s",
+                    "Locked after too many wrong attempts. Try again in {}m {}s.",
                     secs / 60,
                     secs % 60
                 )
             }
-            Self::Stale => write!(f, "the master password was changed, unlock again"),
+            Self::Stale => write!(
+                f,
+                "The master password was changed in another window. Unlock again."
+            ),
             Self::NoRecovery => write!(
                 f,
-                "this vault has no recovery key, so only the master password opens it"
+                "This vault has no recovery key, so only the master password opens it."
             ),
             Self::BadRecoveryKey => write!(
                 f,
-                "a recovery key is 32 letters and digits, like ABCD-EFGH-…, check what you typed"
+                "A recovery key is 52 letters and digits, like ABCD-EFGH-…. Check what you typed."
             ),
-            Self::NotFound { project, key } => write!(f, "no key '{key}' in project '{project}'"),
+            Self::WrongBackupPassword => write!(
+                f,
+                "That password does not open this backup. Use the master password the old vault had when the backup was made."
+            ),
+            Self::NotFound { project, key } => {
+                write!(f, "There is no key '{key}' in project '{project}'.")
+            }
             Self::InvalidName(why)
             | Self::WeakPassword(why)
             | Self::TooLarge(why)
             | Self::Corrupt(why) => write!(f, "{why}"),
-            Self::Unsupported(what) => write!(f, "{what}"),
+            Self::Unsupported(what) | Self::BadSignature(what) => write!(f, "{what}"),
+            Self::NoReleaseKey => write!(
+                f,
+                "This build has no release key built in, so it cannot check downloads."
+            ),
             Self::Io(err) => write!(f, "{err}"),
         }
     }
@@ -83,4 +99,8 @@ impl From<io::Error> for Error {
     fn from(err: io::Error) -> Self {
         Self::Io(err)
     }
+}
+
+pub(crate) fn corrupt(why: &str) -> Error {
+    Error::Corrupt(why.to_owned())
 }

@@ -6,14 +6,14 @@ updates:
     groups: { cargo: { patterns: ["*"] } }
     open-pull-requests-limit: 3
   - package-ecosystem: npm
-    directory: /
-    schedule: { interval: weekly }
-    groups: { npm: { patterns: ["*"] } }
-    open-pull-requests-limit: 3
-  - package-ecosystem: npm
     directory: /site
     schedule: { interval: weekly }
     groups: { site: { patterns: ["*"] } }
+    open-pull-requests-limit: 3
+  - package-ecosystem: npm
+    directory: /e2e
+    schedule: { interval: weekly }
+    groups: { e2e: { patterns: ["*"] } }
     open-pull-requests-limit: 3
   - package-ecosystem: github-actions
     directory: /

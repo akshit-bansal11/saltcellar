@@ -1,20 +1,44 @@
-# Resolves Cargo.lock on a runner. The maintainer's machine has no Rust
-# toolchain, so any change to a Cargo.toml is followed by running this on the
-# branch and committing the uploaded Cargo.lock.
+# Mechanical housekeeping on a runner, committed back to the branch it ran on:
+# resolves Cargo.lock, applies rustfmt and Biome's safe fixes. The maintainer's machine runs no Rust
+# toolchain, so after a Cargo.toml change or a formatting failure in the gate:
+#   gh workflow run lockfile.yml --ref <branch>
+# (The file keeps its old name: workflow_dispatch only sees workflows that exist
+# on the default branch.)
 name: lockfile
 on: workflow_dispatch
 permissions:
-  contents: read
+  contents: write
 jobs:
   lock:
-    runs-on: windows-latest
+    # Never writes to main: main changes only through reviewed pull requests.
+    if: github.ref != 'refs/heads/main'
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable branch, 2026-09-27
         with:
           toolchain: stable
-      - run: cargo update --workspace
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+          components: rustfmt
+      # An existing lock only gains what Cargo.toml added; nothing else moves.
+      - run: if [ -f Cargo.lock ]; then cargo update --workspace; else cargo generate-lockfile; fi
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          name: Cargo.lock
-          path: Cargo.lock
+          node-version: 26
+      # The e2e lockfile: resolved here, installed with npm ci in CI.
+      - working-directory: e2e
+        run: npm install --package-lock-only --ignore-scripts
+      - run: cargo fmt --all
+      # Biome: formatting and safe fixes only (never --unsafe).
+      - run: npx --yes @biomejs/biome@2.6.10 check --write ui e2e
+      - name: Commit if anything changed
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -u
+          git add Cargo.lock e2e/package-lock.json
+          if git diff --cached --quiet; then
+            echo "nothing to commit"
+          else
+            git commit -m "style: cargo fmt, biome fixes, regenerate lockfiles"
+            git push
+          fi

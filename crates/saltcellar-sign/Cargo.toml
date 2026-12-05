@@ -1,0 +1,16 @@
+[package]
+name = "saltcellar-sign"
+description = "Makes the release key pair and signs SHA256SUMS.txt (Ed25519 + ML-DSA-65)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+saltcellar-core.workspace = true
+zeroize.workspace = true
+
+[lints]
+workspace = true

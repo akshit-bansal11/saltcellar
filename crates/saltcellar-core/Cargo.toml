@@ -12,22 +12,34 @@ publish = false
 aes-gcm.workspace = true
 argon2.workspace = true
 base64.workspace = true
+chacha20poly1305.workspace = true
+ed25519-dalek.workspace = true
 getrandom.workspace = true
-hpke.workspace = true
+ml-dsa.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 zeroize.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys.workspace = true
 
-# Copying on macOS and Linux (clipboard.rs). Windows keeps its own code, which also
-# sets the formats that keep a copy out of Win+V history and cloud clipboard.
+# Copying on macOS and Linux (clipboard.rs). Windows has its own code, which
+# also sets the formats that keep a copy out of clipboard history.
 [target.'cfg(not(windows))'.dependencies]
 arboard.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 arboard = { workspace = true, features = ["wayland-data-control"] }
+
+[dev-dependencies]
+criterion.workspace = true
+proptest.workspace = true
+tempfile.workspace = true
+
+[[bench]]
+name = "vault"
+harness = false
 
 [lints]
 workspace = true

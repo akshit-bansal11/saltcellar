@@ -1,108 +1,63 @@
 # DECISIONS.md — Saltcellar
 
-Append-only. The app was called lokey until 1.0.0; entries before the rename
-keep that name. Decisions before 2026-09-19 are on the Notion page named in
-`.claude/CLAUDE.md`.
+Append-only. Decisions of the 1.x app are in this file on tag `legacy-1.1.0-final`.
+The maintainer's instruction for the rebuild (2026-12-05): "full rebuild … do not
+ask me anything, make decisions yourself … secure, privacy first, PQC compliant",
+and "a complete new app, so we start from version 1.0.0".
 
-## 2026-09-27 — Recovery: a recovery key or none, not four security tiers
+## 2026-12-05 — Tauri 2 with a Rust core, not a pure-Rust GUI
 
-**Decided:** setup offers two choices when the master password is forgotten: a
-recovery key (the default), or no recovery. Vault format v3 seals a random data
-key under the password's key and, optionally, the recovery key's; changing
-either replaces the data key.
+**Decided:** Tauri 2.13 shell, all cryptography and file handling in `saltcellar-core`,
+a plain HTML/CSS/JS page with no npm runtime dependencies.
+**Rejected:** eframe/egui 0.38 (its README names screen-reader support on Windows and
+macOS only), Slint 1.19 (GPL or Slint licence; accessibility coverage not documented),
+iced 0.14 (last release a year old; accessibility not documented). A pure-Rust UI
+would drop the web view and npm from the attack surface, but accessibility on all
+three systems is required (UI-SPEC), and the web view delivers it today.
 
-**Rejected:** four tiers chosen at setup: password with a hint, password with
-security questions, password with a recovery key, password only. A vault is as
-strong as its weakest way in. A hint has to be readable without the password,
-so it sits in the clear in the file; security-question answers are guessable
-and would unlock the vault on their own, making the "moderate" tier weaker than
-the password it protects. Most people take the easiest option, so those tiers
-would set the strength of most vaults. NIST SP 800-63B also rules out hints
-readable before authentication.
+## 2026-12-05 — XChaCha20-Poly1305 for the vault, not AES-256-GCM
 
-**Also rejected:** Windows Hello or DPAPI unlock as recovery. It is bound to one
-Windows account on one PC, so it does not survive a new PC, and anyone in that
-account gets the vault.
+**Decided:** XChaCha20-Poly1305 with random 192-bit nonces.
+**Rejected:** AES-256-GCM (1.x). Random 96-bit nonces are bounded per key and fatal on
+reuse; XChaCha needs no nonce bookkeeping and is constant-time without AES-NI.
 
-**Maintainer's words:** "decide for yourself. Just make it as safe and secure
-as possible."
+## 2026-12-05 — Post-quantum only in release signing; no X-Wing yet
 
-## 2026-09-27 — The password generator draws its randomness in lokey-core
+**Decided:** the vault stays symmetric. ML-DSA-65 + Ed25519 sign releases, both required.
+**Rejected:** adding sync, sharing or device pairing (the only places X-Wing would
+belong) in 1.0.0: they add network and key-exchange surface the product promises not
+to have. The slot table leaves room for a future X-Wing slot.
+**Rejected:** ML-DSA alone (its crate is unaudited by its own README) and
+libcrux-ml-dsa 0.0.12 (pre-release per its README).
 
-**Decided:** the generator dialog asks the Rust side for each password
-(`generator.rs`, on the operating system's random number generator through
-`getrandom`, already a dependency). The page shows the result and can copy it
-through the same clipboard code as a saved value, so it stays out of Win+V
-history and is cleared after 30 seconds. "Use as new key" fills the existing
-add row; nothing new saves a value.
+## 2026-12-05 — No in-app updater; the app checks downloads instead
 
-**Rejected:** generating in the page with `crypto.getRandomValues`. It is
-equally random and could be tested locally without a Rust toolchain, but
-`lokey-core` is the one place randomness and secrets are made, and a second
-source would be one more thing to review.
+**Decided:** the installed app verifies a downloaded release against its built-in
+hybrid key (Settings → Check a downloaded update). Releases are drafts until the
+maintainer publishes them.
+**Rejected:** tauri-plugin-updater: it needs network access and signs classically only.
 
-**Also rejected:** keeping the password on the Rust side and never sending it
-to the page. The dialog exists to show the password before it is used, and a
-revealed saved value already reaches the page the same way.
+## 2026-12-05 — Import 1.x backups; do not open 1.x vaults as working vaults
 
-## 2026-10-16 — Renamed to Saltcellar; the vault is copied, never moved
+**Decided:** a read-only importer for `.lokey` v1–v3 (AES-GCM), into an unlocked
+new vault, newer entry wins. Files with a non-empty HPKE inbox are refused with
+instructions, so `hpke` is not carried.
+**Rejected:** a CSV/.env importer (the maintainer's backup format was not described;
+the 1.x app's own export is the documented backup). Add one if needed.
 
-**Decided:** the app, crates, identifier and release files are named
-Saltcellar (`saltcellar`). The vault folder moves to
-`%LOCALAPPDATA%\saltcellar`. On the first start, a vault in
-`%LOCALAPPDATA%\lokey` is copied there, only when the new folder has no
-`vault.lokey`; the old folder is never written to, moved or deleted. The format
-tag, the HPKE label and the `.lokey` file names stay, since existing vaults and
-backups carry or depend on them. A copy that fails shows the reason instead of
-the create-a-vault screen, which would otherwise make an empty vault that stops
-the copy for good.
+## 2026-12-05 — Release tags `saltcellar-vX.Y.Z`
 
-**Rejected:** moving the folder (Deskbeat's approach for its settings). A move
-interrupted halfway, or done while lokey is still running, can leave the only
-copy of the vault in neither place whole. A copy costs a few kilobytes and
-leaves the user an untouched fallback.
+**Decided:** the rebuild restarts at 1.0.0 with tags `saltcellar-v1.0.0` onward.
+**Rejected:** reusing `v1.0.0` (it names the legacy app's release; deleting or moving a
+published tag breaks every link and checksum made against it).
 
-**Also rejected:** keeping `%LOCALAPPDATA%\lokey` as the folder. It would
-avoid a migration, but leave the old name in the one path users are told to
-back up.
+## 2026-12-05 — Recovery key 256 bits; Argon2id 128 MiB
 
+**Decided:** recovery keys are 256 random bits (52 characters); default Argon2id
+128 MiB, t=3, p=1, floor 64 MiB / t=2.
+**Rejected:** 160-bit keys (1.x): about 80 bits after Grover. 64 MiB default (1.x): the
+benchmark target (≤ 1 s unlock) leaves room for twice the memory.
 
-## 2026-10-17 — The rename and the redesign ship as 1.0.0; there is no 0.4.0
+## 2026-12-05 — UI redesigned to the framed-sheet desktop style
 
-**Decided:** the maintainer numbered the release after 0.3.0 as 1.0.0. The
-rename, bumped as 0.4.0 on 2026-10-16, was never tagged, so it ships in 1.0.0
-together with the saffron redesign, and the changelog folds both into one
-section. That keeps the rename and the lokey upgrade steps in the release
-notes, which `release.yml` takes from the tagged version's section only.
-
-**Rejected:** tagging v0.4.0 on the rename commit first. It would publish a
-release in the old black, white and grey design that nobody asked for.
-
-
-## 2026-10-20 — Clipboard on macOS and Linux goes through arboard
-
-**Decided:** `saltcellar-core` uses `arboard` (default features off, plus
-`wayland-data-control` on Linux) for the protected copy on non-Windows. It
-already sets the ConcealedType marker. Known limit: no Universal Clipboard
-exclusion on macOS.
-
-**Rejected:** `objc2-app-kit`. More code to write and maintain, and macOS only,
-so Linux would still have needed a second crate.
-
-
-## 2026-10-20 — Save and Open dialogs on macOS and Linux go through rfd
-
-**Decided:** `src-tauri/src/file_dialog.rs` uses `rfd` on non-Windows. Windows
-keeps its direct Win32 dialog.
-
-**Rejected:** `tauri-plugin-dialog`. It adds a plugin and a capability surface,
-and the page must keep no filesystem permission; `rfd` needs no plugin
-registration.
-
-
-## 2026-10-20 — "Delete all keys" re-asks the master password
-
-**Decided:** `truncate` ("Delete all keys") asks for the master password again,
-because it also clears `vault.lokey.bak`, which cannot be undone. This is an
-exception to the "one password, then everything" rule. The maintainer instructed
-it, to fix the audit findings.
+**Decided:** a tinted frame (sidebar, top bar, status strip) around one white sheet, system fonts, one teal accent; saffron is kept only in the mark, because the 1.x web-page look read as a website, not a desktop tool.
