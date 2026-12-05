@@ -23,7 +23,7 @@ jobs:
       - run: if [ -f Cargo.lock ]; then cargo update --workspace; else cargo generate-lockfile; fi
       - run: cargo fmt --all
       # Biome: config migration, formatting and safe fixes only (never --unsafe).
-      - run: npx --yes @biomejs/biome@2.6.10 migrate --write
+      - run: npx --yes @biomejs/biome@2.6.10 migrate --write --config-path biome.json
       - run: npx --yes @biomejs/biome@2.6.10 check --write ui
       - name: Commit if anything changed
         run: |
