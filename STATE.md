@@ -1,12 +1,13 @@
 # STATE.md — Saltcellar
 
-Snapshot, rewritten in place. Last updated 2026-12-05.
+Snapshot, rewritten in place. Last updated 2026-12-05 (redesign).
 
 ## Where it stands
 
 - **Saltcellar 1.0.0, rebuilt from scratch**, on branch `rebuild`; pull request to `main` open, not merged. The 1.x app is tag `legacy-1.1.0-final` and branch `legacy`.
 - Stack (detected and recorded in `TECH-STACK.md`): Rust workspace (`crates/saltcellar-core`, `crates/saltcellar-sign`, `app` on Tauri 2.13), plain-JS page in `ui/`. Design: `docs/DESIGN.md`.
-- CI run 47504720144 on `rebuild`: all 14 jobs green: gate, Windows and macOS tests, cargo-deny, fuzz, benchmarks, page journeys (130 runs: 65 tests × Chromium and WebKit), builds for Windows, macOS and Linux, signer builds, gitleaks.
+- CI run 47518350227 on `rebuild` (4a15a2c): all 14 jobs green, including page journeys in Chromium and WebKit and the `screens` artifact (every screen at 1280×800 and 640×480, light and dark).
+- UI redesigned to the framed-sheet desktop style (DECISIONS.md). Draft pre-release `saltcellar-v1.0.0-test.1` (unsigned) carries this build for the maintainer to test.
 - `main`'s branch protection requires `gate (lint, types, tests)` (read from the GitHub API 2026-12-05); `ci.yml` has a job with that exact name.
 
 ## Measured (CI, ubuntu-22.04, run 47496835084)
