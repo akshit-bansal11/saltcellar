@@ -5,7 +5,10 @@ import { openPage, openVault } from "./harness.js";
 /** @param {import("@playwright/test").Page} page */
 async function expectNoViolations(page) {
   // Scan the settled screen: dialogs fade in from opacity 0, and mid-fade colours are not real.
-  await page.evaluate(() => Promise.all(document.getAnimations().map((a) => a.finished)));
+  // A cancelled animation rejects `finished`; it is no longer running either way.
+  await page.evaluate(() =>
+    Promise.all(document.getAnimations().map((a) => a.finished.catch(() => undefined))),
+  );
   const { violations } = await new AxeBuilder({ page }).analyze();
   expect(violations).toEqual([]);
 }
