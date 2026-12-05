@@ -1,32 +1,33 @@
-//! Vault operations. Everything starts from `Store::unlock` (or `recover`, or
-//! `restore`) and runs on the returned `Session`.
+//! Vault operations. Everything starts from `Store::create`, `unlock`,
+//! `recover` or `restore`, and runs on the returned `Session`.
 //!
-//! The body is sealed under a random data key. The data key is sealed under
-//! the master password's key and, when the owner chose one, under a recovery
-//! key's key. Changing either one replaces the data key, so a leaked old
-//! password or recovery key opens only copies of the file made before the
-//! change.
-//!
-//! A `Session` holds the password's key and the data key in memory. Each
-//! operation re-reads the file under the lock, so a change made meanwhile by
-//! another process (an edit in a second window) is merged, not overwritten.
+//! Key hierarchy: Argon2id turns the master password (and, if the owner made
+//! one, the recovery key) into a key-encryption key. Each one seals the same
+//! random 256-bit data key into its own slot; the data key seals the entries.
+//! A password change seals a fresh data key, so an old password together with
+//! an old copy of the file opens only that old copy.
 
-use std::path::{Path, PathBuf};
+use std::{fmt, path::Path};
 
-use zeroize::{Zeroize, Zeroizing};
+use serde::{Deserialize, Serialize};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
-pub use crate::format::Entry;
 use crate::{
     Error, Result,
-    crypto::{self, KdfParams, Key, SALT_LEN, b64, unb64},
-    format::{Body, Record, Recovery, VERSION, VaultFile},
+    crypto::{self, KEY_LEN, KdfParams, Key, SALT_LEN},
+    error::corrupt,
+    format::{Slot, SlotKind, VaultFile, slot_aad},
+    import::{self, ImportReport},
     lockout, names, password,
-    store::{History, Store},
+    store::{History, Store, read_capped},
 };
 
-/// A recovery key as the owner writes it down: `ABCD-EFGH-…`. It is shown
-/// once and never stored.
+/// A recovery key as the owner writes it down. Shown once, never stored.
 pub type RecoveryKey = Zeroizing<String>;
+
+/// Bodies are padded to a multiple of this, so the file size says little
+/// about how many entries the vault holds.
+const PAD_TO: usize = 4096;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChangeKind {
@@ -34,19 +35,31 @@ pub enum ChangeKind {
     Replaced,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Change {
-    pub project: String,
-    pub key: String,
-    pub kind: ChangeKind,
+/// The decrypted entries. Zeroed when dropped.
+#[derive(Default, Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
+pub(crate) struct Body {
+    pub entries: Vec<Entry>,
 }
 
-/// What an unlock found in a v1/v2 vault's sealed inbox: the values merged in,
-/// and the records that failed to open. Always empty for a v3 vault.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Report {
-    pub changes: Vec<Change>,
-    pub rejected: usize,
+#[derive(Clone, Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
+pub struct Entry {
+    pub project: String,
+    pub key: String,
+    pub value: String,
+    /// Unix seconds of the last change.
+    pub updated: u64,
+}
+
+/// Never prints the value, so an entry can be debug-printed safely.
+impl fmt::Debug for Entry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Entry")
+            .field("project", &self.project)
+            .field("key", &self.key)
+            .field("value", &"<redacted>")
+            .field("updated", &self.updated)
+            .finish()
+    }
 }
 
 impl Store {
@@ -54,10 +67,9 @@ impl Store {
     /// also opens it. Fails if a vault already exists.
     pub fn create(&self, master: &str, recovery: bool) -> Result<Option<RecoveryKey>> {
         password::check_new("master", master)?;
-        let mut file = VaultFile::new(KdfParams::DEFAULT);
-        let kek = new_password_key(&mut file, master)?;
-        let (_, recovery_key) = rekey(&mut file, &kek, &Body::default(), recovery)?;
-
+        let (kek, salt) = password_key(master, KdfParams::DEFAULT)?;
+        let (file, _, recovery_key) =
+            seal_new(KdfParams::DEFAULT, &kek, salt, &Body::default(), recovery)?;
         self.locked(|store| {
             if store.exists() {
                 return Err(Error::VaultExists);
@@ -67,20 +79,13 @@ impl Store {
         Ok(recovery_key)
     }
 
-    /// Opens the vault with the master password. A v1/v2 vault is upgraded to
-    /// v3 here, merging its inbox.
-    ///
-    /// On a wrong password this returns `Error::WrongPassword` with a `wait`
-    /// the caller must sleep before answering. The sleep is the caller's so
-    /// that it never holds the file lock and blocks other processes.
-    pub fn unlock(&self, master: &str) -> Result<(Session, Report)> {
+    /// Opens the vault with the master password. A wrong one counts toward
+    /// the lockout and carries a `wait` the caller sleeps before answering,
+    /// outside the file lock.
+    pub fn unlock(&self, master: &str) -> Result<Session> {
         self.locked(|store| {
-            let mut file = store.read()?;
-            let (session, report, upgraded) = store.open_with(&mut file, master)?;
-            if upgraded {
-                store.write(&file, History::Keep)?;
-            }
-            Ok((session, report))
+            let file = store.read()?;
+            store.open_with(&file, master)
         })
     }
 
@@ -91,25 +96,19 @@ impl Store {
         let secret = crypto::parse_recovery_key(recovery_key).ok_or(Error::BadRecoveryKey)?;
         self.locked(|store| {
             lockout::check(store.dir())?;
-            let mut file = store.read()?;
-            let Some(recovery) = file.recovery.clone() else {
-                return Err(Error::NoRecovery);
-            };
-            let rkek = crypto::derive_key(&secret[..], &unb64(&recovery.salt)?, file.kdf)?;
-            let aad = file.recovery_aad(&recovery.salt);
-            let body = match crypto::open_key(&rkek, &recovery.key, &aad)? {
-                Some(dek) => open_body(&dek, &file)?,
-                None => None,
-            };
-            let Some(body) = body else {
+            let file = store.read()?;
+            let slot = file.slot(SlotKind::Recovery).ok_or(Error::NoRecovery)?;
+            let rkek = crypto::derive_key(&secret[..], &slot.salt, file.kdf)?;
+            let Some(dek) = unwrap_slot(&file, slot, &rkek)? else {
                 return Err(lockout::fail(store.dir()));
             };
             lockout::clear(store.dir())?;
+            let body = open_body(&file, &dek)?;
 
-            let kek = new_password_key(&mut file, new_master)?;
-            let (dek, _) = rekey(&mut file, &kek, &body, false)?;
-            let fresh = seal_recovery(&mut file, &dek)?;
+            let (kek, salt) = password_key(new_master, KdfParams::DEFAULT)?;
+            let (file, dek, fresh) = seal_new(KdfParams::DEFAULT, &kek, salt, &body, true)?;
             store.write(&file, History::Forget)?;
+            let fresh = fresh.ok_or_else(|| corrupt("No recovery key was made."))?;
             let session = Session {
                 store: store.clone(),
                 kek,
@@ -120,73 +119,55 @@ impl Store {
         })
     }
 
-    /// Makes the backup at `backup` this PC's vault, if its master password
-    /// opens it. Only when there is no vault here, so nothing is overwritten.
-    ///
-    /// The restored vault gets a new data key, and a new recovery key (returned)
-    /// when the backup had one. A recovery key replaced after the backup was
-    /// made, perhaps because it leaked, so never opens the restored vault.
-    pub fn restore(
-        &self,
-        backup: &Path,
-        master: &str,
-    ) -> Result<(Session, Report, Option<RecoveryKey>)> {
-        let mut file = VaultFile::parse(&crate::store::read_capped(backup)?)?;
+    /// Makes the backup at `backup` this computer's vault, if its master
+    /// password opens it, and only when there is no vault here. The restored
+    /// vault gets a new data key, and a new recovery key (returned) when the
+    /// backup had one: a recovery key replaced since, perhaps because it
+    /// leaked, never opens the restored vault.
+    pub fn restore(&self, backup: &Path, master: &str) -> Result<(Session, Option<RecoveryKey>)> {
+        let file = VaultFile::parse(&read_capped(backup)?)?;
         self.locked(|store| {
             if store.exists() {
                 return Err(Error::VaultExists);
             }
-            let recovery = file.recovery.is_some();
-            let (mut session, report, _) = store.open_with(&mut file, master)?;
-            let (dek, recovery_key) = rekey(&mut file, &session.kek, &session.body, recovery)?;
+            let mut session = store.open_with(&file, master)?;
+            let salt = file
+                .slot(SlotKind::Password)
+                .map(|slot| slot.salt)
+                .ok_or_else(|| corrupt("The backup has no password slot."))?;
+            let recovery = file.slot(SlotKind::Recovery).is_some();
+            let (fresh, dek, recovery_key) =
+                seal_new(file.kdf, &session.kek, salt, &session.body, recovery)?;
+            store.write(&fresh, History::Keep)?;
             session.dek = dek;
-            store.write(&file, History::Keep)?;
-            Ok((session, report, recovery_key))
+            Ok((session, recovery_key))
         })
     }
 
-    /// Opens `file` with the master password; a wrong one counts toward the
-    /// lockout. A v1/v2 file is upgraded to v3 in place, and `true` says the
-    /// caller must write it.
-    fn open_with(&self, file: &mut VaultFile, master: &str) -> Result<(Session, Report, bool)> {
+    fn open_with(&self, file: &VaultFile, master: &str) -> Result<Session> {
         lockout::check(self.dir())?;
-        let kek = crypto::derive_key(master.as_bytes(), &unb64(&file.salt)?, file.kdf)?;
-
-        if file.is_legacy() {
-            let Some(plain) = crypto::open(&kek, &file.body, &file.legacy_aad())? else {
-                return Err(lockout::fail(self.dir()));
-            };
-            lockout::clear(self.dir())?;
-            let mut body = parse_body(&plain)?;
-            let report = merge_inbox(&mut body, file);
-            let (dek, _) = rekey(file, &kek, &body, false)?;
-            let session = Session {
-                store: self.clone(),
-                kek,
-                dek,
-                body,
-            };
-            return Ok((session, report, true));
-        }
-
-        let Some((dek, body)) = open_current(&kek, file)? else {
+        let slot = file
+            .slot(SlotKind::Password)
+            .ok_or_else(|| corrupt("The vault has no password slot."))?;
+        let kek = crypto::derive_key(master.as_bytes(), &slot.salt, file.kdf)?;
+        let Some(dek) = unwrap_slot(file, slot, &kek)? else {
             return Err(lockout::fail(self.dir()));
         };
         lockout::clear(self.dir())?;
-        let session = Session {
+        let body = open_body(file, &dek)?;
+        Ok(Session {
             store: self.clone(),
             kek,
             dek,
             body,
-        };
-        Ok((session, Report::default(), false))
+        })
     }
 }
 
 /// An unlocked vault. Dropping it zeroes both keys and every value.
 pub struct Session {
     store: Store,
-    /// The master password's key. It opens the sealed data key.
+    /// The master password's key-encryption key; it opens the password slot.
     kek: Key,
     dek: Key,
     body: Body,
@@ -195,10 +176,6 @@ pub struct Session {
 impl Session {
     pub fn store(&self) -> &Store {
         &self.store
-    }
-
-    pub fn vault_path(&self) -> PathBuf {
-        self.store.vault_path()
     }
 
     /// Every entry, in the order it was added.
@@ -238,7 +215,7 @@ impl Session {
             })
     }
 
-    /// Re-reads the file, picking up changes made by another process.
+    /// Re-reads the file, picking up changes made by another window.
     pub fn refresh(&mut self) -> Result<()> {
         let store = self.store.clone();
         store.locked(|store| self.reload(&store.read()?))
@@ -251,7 +228,7 @@ impl Session {
         names::check_value(value)?;
         let now = lockout::now();
         self.transact(History::Keep, |body| {
-            Ok(upsert(&mut body.entries, project, key, value, now).kind)
+            Ok(upsert(&mut body.entries, project, key, value, now))
         })
     }
 
@@ -296,52 +273,62 @@ impl Session {
         })
     }
 
-    /// Changes the master password. Other sessions go `Stale`. When the vault
-    /// has a recovery key, returns its replacement: the old one stops working,
-    /// because the data key it opened is replaced.
+    /// Changes the master password and seals a new data key, at today's
+    /// default cost. Other windows go `Stale`. When the vault has a recovery
+    /// key, returns its replacement: the old one opens only older copies.
     pub fn change_master(&mut self, new_master: &str) -> Result<Option<RecoveryKey>> {
         password::check_new("master", new_master)?;
         let store = self.store.clone();
         store.locked(|store| {
-            let mut file = store.read()?;
+            let file = store.read()?;
             self.reload(&file)?;
-            let recovery = file.recovery.is_some();
-            let kek = new_password_key(&mut file, new_master)?;
-            let (dek, recovery_key) = rekey(&mut file, &kek, &self.body, recovery)?;
-            store.write(&file, History::Forget)?;
+            let recovery = file.slot(SlotKind::Recovery).is_some();
+            let (kek, salt) = password_key(new_master, KdfParams::DEFAULT)?;
+            let (fresh, dek, recovery_key) =
+                seal_new(KdfParams::DEFAULT, &kek, salt, &self.body, recovery)?;
+            store.write(&fresh, History::Forget)?;
             self.kek = kek;
             self.dek = dek;
             Ok(recovery_key)
         })
     }
 
-    /// Issues a new recovery key (`on`) or removes it. The data key is
-    /// replaced either way, so a previous recovery key opens nothing saved
+    /// Issues a new recovery key (`on`) or removes it. A new data key is
+    /// sealed either way, so a previous recovery key opens nothing saved
     /// from now on.
     pub fn set_recovery(&mut self, on: bool) -> Result<Option<RecoveryKey>> {
         let store = self.store.clone();
         store.locked(|store| {
-            let mut file = store.read()?;
+            let file = store.read()?;
             self.reload(&file)?;
-            let (dek, recovery_key) = rekey(&mut file, &self.kek, &self.body, on)?;
-            store.write(&file, History::Forget)?;
+            let salt = file
+                .slot(SlotKind::Password)
+                .map(|slot| slot.salt)
+                .ok_or_else(|| corrupt("The vault has no password slot."))?;
+            let (fresh, dek, recovery_key) = seal_new(file.kdf, &self.kek, salt, &self.body, on)?;
+            store.write(&fresh, History::Forget)?;
             self.dek = dek;
             Ok(recovery_key)
         })
     }
 
     pub fn has_recovery(&self) -> bool {
-        self.store.has_recovery()
+        self.store
+            .locked(Store::read)
+            .is_ok_and(|file| file.slot(SlotKind::Recovery).is_some())
     }
 
-    /// Asks for the master password again, for actions that take a copy of
-    /// the vault away. A wrong one counts toward the lockout like an unlock.
+    /// Asks for the master password again, before an action that takes a
+    /// copy away or cannot be undone. A wrong one counts toward the lockout.
     pub fn verify_master(&self, master: &str) -> Result<()> {
         self.store.locked(|store| {
             lockout::check(store.dir())?;
             let file = store.read()?;
-            let kek = crypto::derive_key(master.as_bytes(), &unb64(&file.salt)?, file.kdf)?;
-            if open_data_key(&kek, &file)?.is_none() {
+            let slot = file
+                .slot(SlotKind::Password)
+                .ok_or_else(|| corrupt("The vault has no password slot."))?;
+            let kek = crypto::derive_key(master.as_bytes(), &slot.salt, file.kdf)?;
+            if unwrap_slot(&file, slot, &kek)?.is_none() {
                 return Err(lockout::fail(store.dir()));
             }
             lockout::clear(store.dir())
@@ -349,12 +336,44 @@ impl Session {
     }
 
     /// Writes a backup to `dest`: the vault file as it is, still encrypted,
-    /// opened later by the master password or the recovery key current now.
+    /// opened later by the master password or recovery key current now.
     pub fn export(&mut self, dest: &Path) -> Result<()> {
         let store = self.store.clone();
         store.locked(|store| {
             self.reload(&store.read()?)?;
             store.copy_to(dest)
+        })
+    }
+
+    /// Merges a Saltcellar 1.x vault or backup into this vault. An entry
+    /// already here is replaced only by a newer one from the backup.
+    pub fn import_legacy(&mut self, backup: &Path, backup_password: &str) -> Result<ImportReport> {
+        let imported = import::open_legacy(&read_capped(backup)?, backup_password)?;
+        self.transact(History::Keep, |body| {
+            let mut report = ImportReport::default();
+            for entry in imported.iter() {
+                let valid = names::check_name("project", &entry.project).is_ok()
+                    && names::check_name("key", &entry.key).is_ok()
+                    && names::check_value(&entry.value).is_ok();
+                let newer = body.entries.iter().find(|have| {
+                    names::same(&have.project, &entry.project) && names::same(&have.key, &entry.key)
+                });
+                match newer {
+                    _ if !valid => report.skipped += 1,
+                    Some(have) if have.updated >= entry.updated => report.kept += 1,
+                    _ => match upsert(
+                        &mut body.entries,
+                        &entry.project,
+                        &entry.key,
+                        &entry.value,
+                        entry.updated,
+                    ) {
+                        ChangeKind::Added => report.added += 1,
+                        ChangeKind::Replaced => report.replaced += 1,
+                    },
+                }
+            }
+            Ok(report)
         })
     }
 
@@ -376,124 +395,128 @@ impl Session {
     }
 
     /// Takes the data key and body from the file. `Stale` when the master
-    /// password was changed elsewhere, since this session's key no longer
-    /// opens it. A new recovery key made elsewhere is picked up silently.
+    /// password was changed elsewhere; a new recovery key made elsewhere is
+    /// picked up silently.
     fn reload(&mut self, file: &VaultFile) -> Result<()> {
-        if file.is_legacy() {
-            return Err(Error::Stale);
-        }
-        let (dek, body) = open_current(&self.kek, file)?.ok_or(Error::Stale)?;
+        let slot = file.slot(SlotKind::Password).ok_or(Error::Stale)?;
+        let dek = unwrap_slot(file, slot, &self.kek)?.ok_or(Error::Stale)?;
+        self.body = open_body(file, &dek)?;
         self.dek = dek;
-        self.body = body;
         Ok(())
     }
 }
 
-/// Derives the key for a new master password under a fresh salt, which is
-/// recorded in `file`.
-fn new_password_key(file: &mut VaultFile, master: &str) -> Result<Key> {
+/// The key for a master password under a fresh salt.
+fn password_key(master: &str, kdf: KdfParams) -> Result<(Key, [u8; SALT_LEN])> {
     let salt: [u8; SALT_LEN] = crypto::random();
-    file.salt = b64(&salt);
-    crypto::derive_key(master.as_bytes(), &salt, file.kdf)
+    Ok((crypto::derive_key(master.as_bytes(), &salt, kdf)?, salt))
 }
 
-/// Seals `body` into `file` as v3 under a fresh data key, sealed for `kek`
-/// and, with `recovery`, for a fresh recovery key, which is returned.
-fn rekey(
-    file: &mut VaultFile,
+/// A complete new file: a fresh data key, sealed under `kek` (whose salt is
+/// `salt`) and, with `recovery`, under a fresh recovery key, which is returned.
+fn seal_new(
+    kdf: KdfParams,
     kek: &Key,
+    salt: [u8; SALT_LEN],
     body: &Body,
     recovery: bool,
-) -> Result<(Key, Option<RecoveryKey>)> {
-    file.version = VERSION;
-    file.public_key.clear();
-    file.inbox.clear();
+) -> Result<(VaultFile, Key, Option<RecoveryKey>)> {
     let dek = crypto::new_key();
-    file.key = Some(crypto::seal(kek, &dek[..], &file.password_aad()));
-    file.recovery = None;
-    let recovery_key = recovery.then(|| seal_recovery(file, &dek)).transpose()?;
-    reseal(&dek, body, file)?;
-    Ok((dek, recovery_key))
+    let mut slots = vec![wrap(kdf, SlotKind::Password, salt, kek, &dek)];
+    let mut recovery_key = None;
+    if recovery {
+        let (secret, text) = crypto::new_recovery_key();
+        let rsalt: [u8; SALT_LEN] = crypto::random();
+        let rkek = crypto::derive_key(&secret[..], &rsalt, kdf)?;
+        slots.push(wrap(kdf, SlotKind::Recovery, rsalt, &rkek, &dek));
+        recovery_key = Some(text);
+    }
+    let mut file = VaultFile {
+        kdf,
+        slots,
+        body_nonce: [0; crypto::NONCE_LEN],
+        body: Vec::new(),
+    };
+    reseal(&dek, body, &mut file)?;
+    Ok((file, dek, recovery_key))
 }
 
-/// Seals `dek` under a new recovery key and returns that key for the owner
-/// to write down.
-fn seal_recovery(file: &mut VaultFile, dek: &Key) -> Result<RecoveryKey> {
-    let (secret, text) = crypto::new_recovery_key();
-    let salt: [u8; SALT_LEN] = crypto::random();
-    let rkek = crypto::derive_key(&secret[..], &salt, file.kdf)?;
-    let salt = b64(&salt);
-    let key = crypto::seal(&rkek, &dek[..], &file.recovery_aad(&salt));
-    file.recovery = Some(Recovery { salt, key });
-    Ok(text)
+fn wrap(kdf: KdfParams, kind: SlotKind, salt: [u8; SALT_LEN], kek: &Key, dek: &Key) -> Slot {
+    let (nonce, ct) = crypto::seal(kek, &dek[..], &slot_aad(kdf, kind, &salt));
+    let mut wrapped = [0u8; crate::format::WRAPPED_LEN];
+    wrapped.copy_from_slice(&ct);
+    Slot {
+        kind,
+        salt,
+        nonce,
+        wrapped,
+    }
 }
 
+/// The data key in `slot`, if `kek` opens it. `None` means a wrong key or an
+/// edited header; both are treated as a wrong password.
+fn unwrap_slot(file: &VaultFile, slot: &Slot, kek: &Key) -> Result<Option<Key>> {
+    let aad = slot_aad(file.kdf, slot.kind, &slot.salt);
+    let Some(plain) = crypto::open(kek, &slot.nonce, &slot.wrapped, &aad) else {
+        return Ok(None);
+    };
+    if plain.len() != KEY_LEN {
+        return Err(corrupt("The vault's data key has the wrong length."));
+    }
+    let mut dek = Zeroizing::new([0u8; KEY_LEN]);
+    dek.copy_from_slice(&plain);
+    Ok(Some(dek))
+}
+
+/// Seals `body` into `file` under `dek`, bound to every byte before it.
 fn reseal(dek: &Key, body: &Body, file: &mut VaultFile) -> Result<()> {
-    let plain = Zeroizing::new(
-        serde_json::to_vec(body).map_err(|err| Error::Corrupt(format!("cannot save: {err}")))?,
-    );
-    file.body = crypto::seal(dek, &plain, &file.body_aad());
+    let plain = pack(body)?;
+    let (nonce, ct) = crypto::seal(dek, &plain, &file.prefix());
+    file.body_nonce = nonce;
+    file.body = ct;
     Ok(())
 }
 
-/// The data key, if `kek` is the master password's key for this v3 file.
-fn open_data_key(kek: &Key, file: &VaultFile) -> Result<Option<Key>> {
-    let sealed = file
-        .key
-        .as_ref()
-        .ok_or_else(|| Error::Corrupt("vault file has no data key".into()))?;
-    crypto::open_key(kek, sealed, &file.password_aad())
+/// A slot opened but the body did not: the file was edited after it was written.
+fn open_body(file: &VaultFile, dek: &Key) -> Result<Body> {
+    let plain = crypto::open(dek, &file.body_nonce, &file.body, &file.prefix())
+        .ok_or_else(|| corrupt("The vault file was modified or damaged, so it was not opened."))?;
+    unpack(&plain)
 }
 
-/// The data key and body of a v3 file, if `kek` opens it.
-fn open_current(kek: &Key, file: &VaultFile) -> Result<Option<(Key, Body)>> {
-    let Some(dek) = open_data_key(kek, file)? else {
-        return Ok(None);
-    };
-    Ok(open_body(&dek, file)?.map(|body| (dek, body)))
+/// Length, JSON, then zeros up to a multiple of `PAD_TO`. The buffer is
+/// sized once, so it is never reallocated and copied while holding values.
+fn pack(body: &Body) -> Result<Zeroizing<Vec<u8>>> {
+    let json = Zeroizing::new(
+        serde_json::to_vec(body).map_err(|_| corrupt("The vault could not be saved."))?,
+    );
+    let len = u32::try_from(json.len())
+        .map_err(|_| Error::TooLarge("The vault is too large to save.".into()))?;
+    let total = (4 + json.len()).div_ceil(PAD_TO) * PAD_TO;
+    let mut out = Zeroizing::new(Vec::with_capacity(total));
+    out.extend_from_slice(&len.to_le_bytes());
+    out.extend_from_slice(&json);
+    out.resize(total, 0);
+    Ok(out)
 }
 
-fn open_body(dek: &Key, file: &VaultFile) -> Result<Option<Body>> {
-    crypto::open(dek, &file.body, &file.body_aad())?
-        .map(|plain| parse_body(&plain))
-        .transpose()
+fn unpack(plain: &[u8]) -> Result<Body> {
+    let unreadable = || corrupt("The vault's contents are not readable.");
+    let len_bytes: [u8; 4] = plain
+        .get(..4)
+        .and_then(|b| b.try_into().ok())
+        .ok_or_else(unreadable)?;
+    let len = u32::from_le_bytes(len_bytes) as usize;
+    let json = plain.get(4..4 + len).ok_or_else(unreadable)?;
+    // The parser's own message can quote the input, which here is a value.
+    serde_json::from_slice(json).map_err(|_| unreadable())
 }
 
-/// Moves the values in a v1/v2 inbox into the body, then forgets the key
-/// that opened them. Only the removed command line wrote inbox records.
-fn merge_inbox(body: &mut Body, file: &mut VaultFile) -> Report {
-    let mut report = Report::default();
-    let secret = Zeroizing::new(unb64(&body.inbox_secret).unwrap_or_default());
-    body.inbox_secret.zeroize();
-    for sealed in file.inbox.drain(..) {
-        let record = unb64(&sealed)
-            .ok()
-            .and_then(|bytes| crypto::inbox_open(&secret, &bytes))
-            .and_then(|plain| serde_json::from_slice::<Record>(&plain).ok())
-            .filter(|record| {
-                names::check_name("project", &record.project).is_ok()
-                    && names::check_name("key", &record.key).is_ok()
-                    && names::check_value(&record.value).is_ok()
-            });
-        match record {
-            Some(record) => report.changes.push(upsert(
-                &mut body.entries,
-                &record.project,
-                &record.key,
-                &record.value,
-                record.at,
-            )),
-            None => report.rejected += 1,
-        }
-    }
-    report
-}
-
-fn upsert(entries: &mut Vec<Entry>, project: &str, key: &str, value: &str, at: u64) -> Change {
+fn upsert(entries: &mut Vec<Entry>, project: &str, key: &str, value: &str, at: u64) -> ChangeKind {
     let existing = entries
         .iter_mut()
         .find(|entry| names::same(&entry.project, project) && names::same(&entry.key, key));
-    let kind = match existing {
+    match existing {
         Some(entry) => {
             entry.value.zeroize();
             entry.value = value.into();
@@ -510,423 +533,59 @@ fn upsert(entries: &mut Vec<Entry>, project: &str, key: &str, value: &str, at: u
             });
             ChangeKind::Added
         }
-    };
-    Change {
-        project: project.into(),
-        key: key.into(),
-        kind,
     }
-}
-
-fn parse_body(plain: &[u8]) -> Result<Body> {
-    serde_json::from_slice(plain)
-        .map_err(|err| Error::Corrupt(format!("vault body is not valid: {err}")))
 }
 
 #[cfg(test)]
 mod tests {
-    use std::{env, fs};
+    use std::fs;
+
+    use proptest::prelude::*;
 
     use super::*;
 
-    const MASTER: &str = "velvet otter plumbing ninety";
-    const NEW_MASTER: &str = "brand new master phrase";
+    const MASTER: &str = "correct horse battery staple";
+    const OTHER: &str = "a different long passphrase";
 
-    struct TempDir(PathBuf);
-
-    impl TempDir {
-        fn new() -> Self {
-            let suffix: [u8; 8] = crypto::random();
-            let name: String = suffix.iter().map(|b| format!("{b:02x}")).collect();
-            let dir = env::temp_dir().join(format!("saltcellar-test-{name}"));
-            fs::create_dir_all(&dir).unwrap();
-            Self(dir)
-        }
-
-        fn store(&self) -> Store {
-            Store::at(&self.0)
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
-
-    fn new_vault() -> (TempDir, Store) {
-        let dir = TempDir::new();
-        let store = dir.store();
-        store.create(MASTER, false).unwrap();
+    fn store() -> (tempfile::TempDir, Store) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::at(dir.path());
         (dir, store)
     }
 
-    fn new_vault_with_recovery() -> (TempDir, Store, RecoveryKey) {
-        let dir = TempDir::new();
-        let store = dir.store();
-        let recovery_key = store.create(MASTER, true).unwrap().unwrap();
-        (dir, store, recovery_key)
-    }
-
-    fn keys(session: &Session) -> Vec<String> {
-        session.entries().iter().map(|e| e.key.clone()).collect()
-    }
-
-    /// Writes a vault as 0.0.2 or earlier left it: the body sealed straight
-    /// under the password's key, holding `OLD`, and an inbox sealed to the
-    /// vault's public key.
-    fn write_legacy(store: &Store, version: u32, deletion: bool, inbox: &[&[u8]]) {
-        let pair = crypto::legacy::gen_keypair();
-        let salt: [u8; SALT_LEN] = crypto::random();
-        let mut file = VaultFile::new(KdfParams::DEFAULT);
-        file.version = version;
-        file.salt = b64(&salt);
-        file.public_key = b64(&pair.public);
-        let key = crypto::derive_key(MASTER.as_bytes(), &salt, file.kdf).unwrap();
-        let mut body = serde_json::json!({
-            "secret_key": b64(&pair.secret),
-            "public_key": b64(&pair.public),
-            "entries": [{ "project": "default", "key": "OLD", "value": "1", "updated": 0 }],
-        });
-        if deletion {
-            body["deletion"] = serde_json::json!({ "salt": "c2FsdA==", "hash": "aGFzaA==" });
+    fn body_with(entries: &[(&str, &str, &str)]) -> Body {
+        Body {
+            entries: entries
+                .iter()
+                .map(|(project, key, value)| Entry {
+                    project: (*project).into(),
+                    key: (*key).into(),
+                    value: (*value).into(),
+                    updated: 1,
+                })
+                .collect(),
         }
-        let plain = serde_json::to_vec(&body).unwrap();
-        file.body = crypto::seal(&key, &plain, &file.legacy_aad());
-        for record in inbox {
-            let sealed = crypto::legacy::inbox_seal(&pair.public, record);
-            file.inbox.push(b64(&sealed));
-        }
-        store.write(&file, History::Keep).unwrap();
-    }
-
-    fn inbox_record(key: &str, value: &str) -> Vec<u8> {
-        let record = Record {
-            project: "default".into(),
-            key: key.into(),
-            value: value.into(),
-            at: 1,
-        };
-        serde_json::to_vec(&record).unwrap()
     }
 
     #[test]
-    fn unlock_with_wrong_password_returns_wrong_password() {
-        let (_dir, store) = new_vault();
+    fn create_put_lock_unlock_keeps_the_value() {
+        let (_dir, store) = store();
+        store.create(MASTER, false).unwrap();
+        let mut session = store.unlock(MASTER).unwrap();
+        session.put("web", "API_KEY", "sk-live-1").unwrap();
+        drop(session);
 
-        let result = store.unlock("wrong password entirely");
+        let session = store.unlock(MASTER).unwrap();
 
-        assert!(matches!(
-            result,
-            Err(Error::WrongPassword {
-                attempts_left: 9,
-                ..
-            })
-        ));
+        assert_eq!(session.get("WEB", "api_key").unwrap().value, "sk-live-1");
     }
 
     #[test]
-    fn ten_wrong_passwords_lock_the_vault() {
-        let (_dir, store) = new_vault();
-        let attempts: Vec<_> = (0..10)
-            .map(|_| store.unlock("not it at all").err())
-            .collect();
-
-        let after = store.unlock(MASTER);
-
-        assert!(matches!(attempts[9], Some(Error::LockedOut { .. })));
-        assert!(matches!(after, Err(Error::LockedOut { .. })));
-    }
-
-    #[test]
-    fn create_twice_returns_vault_exists() {
-        let (_dir, store) = new_vault();
-
-        let result = store.create(MASTER, false);
-
-        assert!(matches!(result, Err(Error::VaultExists)));
-    }
-
-    #[test]
-    fn put_is_visible_to_a_fresh_unlock() {
-        let (_dir, store) = new_vault();
-        let (mut session, _) = store.unlock(MASTER).unwrap();
-
-        session.put("api", "DATABASE_URL", "postgres://x").unwrap();
-
-        let (fresh, _) = store.unlock(MASTER).unwrap();
-        assert_eq!(
-            fresh.get("api", "database_url").unwrap().value,
-            "postgres://x"
-        );
-    }
-
-    #[test]
-    fn put_writes_no_plaintext_to_disk() {
-        let (_dir, store) = new_vault();
-        let (mut session, _) = store.unlock(MASTER).unwrap();
-
-        session.put("default", "A", "plain-marker-7731").unwrap();
-
-        let raw = fs::read_to_string(store.vault_path()).unwrap();
-        assert!(!raw.contains("plain-marker-7731"));
-    }
-
-    #[test]
-    fn refresh_picks_up_a_put_from_another_session() {
-        let (_dir, store) = new_vault();
-        let (mut app, _) = store.unlock(MASTER).unwrap();
-        let (mut other, _) = store.unlock(MASTER).unwrap();
-        other.put("default", "FROM_OTHER", "1").unwrap();
-
-        app.refresh().unwrap();
-
-        assert_eq!(keys(&app), vec!["FROM_OTHER".to_string()]);
-    }
-
-    #[test]
-    fn delete_key_removes_key_without_another_password() {
-        let (_dir, store) = new_vault();
-        let (mut session, _) = store.unlock(MASTER).unwrap();
-        session.put("default", "GONE", "1").unwrap();
-
-        session.delete_key("default", "gone").unwrap();
-
-        assert!(session.entries().is_empty());
-    }
-
-    #[test]
-    fn delete_key_also_removes_it_from_the_backup() {
-        let (dir, store) = new_vault();
-        let (mut session, _) = store.unlock(MASTER).unwrap();
-        session.put("default", "LEAKED", "1").unwrap();
-        session.put("default", "OTHER", "2").unwrap();
-        session.delete_key("default", "LEAKED").unwrap();
-        let restored = TempDir::new();
-        fs::copy(
-            dir.0.join("vault.lokey.bak"),
-            restored.0.join("vault.lokey"),
-        )
-        .unwrap();
-
-        let (from_backup, _) = restored.store().unlock(MASTER).unwrap();
-
-        assert_eq!(keys(&from_backup), vec!["OTHER".to_string()]);
-    }
-
-    #[test]
-    fn delete_project_removes_only_that_project() {
-        let (_dir, store) = new_vault();
-        let (mut session, _) = store.unlock(MASTER).unwrap();
-        session.put("web", "A", "1").unwrap();
-        session.put("api", "B", "2").unwrap();
-
-        let removed = session.delete_project("WEB").unwrap();
-
-        assert_eq!(removed, 1);
-        assert_eq!(keys(&session), vec!["B".to_string()]);
-    }
-
-    #[test]
-    fn truncate_removes_every_entry() {
-        let (_dir, store) = new_vault();
-        let (mut session, _) = store.unlock(MASTER).unwrap();
-        session.put("web", "A", "1").unwrap();
-        session.put("api", "B", "2").unwrap();
-
-        let removed = session.truncate().unwrap();
-
-        assert_eq!(removed, 2);
-        assert!(session.entries().is_empty());
-    }
-
-    #[test]
-    fn change_master_password_makes_other_sessions_stale() {
-        let (_dir, store) = new_vault();
-        let (mut app, _) = store.unlock(MASTER).unwrap();
-        let (mut other, _) = store.unlock(MASTER).unwrap();
-
-        other.change_master(NEW_MASTER).unwrap();
-
-        assert!(matches!(app.refresh(), Err(Error::Stale)));
-    }
-
-    #[test]
-    fn change_master_password_old_password_stops_working() {
-        let (_dir, store) = new_vault();
-        let (mut session, _) = store.unlock(MASTER).unwrap();
-        session.change_master(NEW_MASTER).unwrap();
-
-        let old = store.unlock(MASTER);
-
-        assert!(matches!(old, Err(Error::WrongPassword { .. })));
-        assert!(store.unlock(NEW_MASTER).is_ok());
-    }
-
-    #[test]
-    fn old_password_with_an_old_copy_cannot_read_what_is_saved_after_a_change() {
-        let (_dir, store) = new_vault();
-        let old_copy = store.read().unwrap();
-        let (mut session, _) = store.unlock(MASTER).unwrap();
-        session.change_master(NEW_MASTER).unwrap();
-        session.put("default", "AFTER", "secret").unwrap();
-        let old_kek = crypto::derive_key(
-            MASTER.as_bytes(),
-            &unb64(&old_copy.salt).unwrap(),
-            old_copy.kdf,
-        )
-        .unwrap();
-        let old_dek = open_data_key(&old_kek, &old_copy).unwrap().unwrap();
-
-        let new_file = store.read().unwrap();
-
-        assert!(open_body(&old_dek, &new_file).unwrap().is_none());
-    }
-
-    #[test]
-    fn create_with_recovery_leaves_the_password_working() {
-        let (_dir, store, recovery_key) = new_vault_with_recovery();
-
-        let (session, _) = store.unlock(MASTER).unwrap();
-
-        assert_eq!(recovery_key.len(), 39);
-        assert!(session.has_recovery());
-    }
-
-    #[test]
-    fn recover_sets_a_new_password_and_replaces_the_recovery_key() {
-        let (_dir, store, first) = new_vault_with_recovery();
-        let (mut session, _) = store.unlock(MASTER).unwrap();
-        session.put("default", "KEPT", "1").unwrap();
-
-        let (recovered, second) = store.recover(&first, NEW_MASTER).unwrap();
-
-        assert_eq!(keys(&recovered), vec!["KEPT".to_string()]);
-        assert!(matches!(
-            store.unlock(MASTER),
-            Err(Error::WrongPassword { .. })
-        ));
-        assert!(store.unlock(NEW_MASTER).is_ok());
-        assert!(matches!(
-            store.recover(&first, MASTER),
-            Err(Error::WrongPassword { .. })
-        ));
-        assert!(store.recover(&second, MASTER).is_ok());
-    }
-
-    #[test]
-    fn recover_with_another_key_counts_as_a_wrong_password() {
-        let (_dir, store, _) = new_vault_with_recovery();
-        let (_, stranger) = crypto::new_recovery_key();
-
-        let result = store.recover(&stranger, NEW_MASTER);
-
-        assert!(matches!(
-            result,
-            Err(Error::WrongPassword {
-                attempts_left: 9,
-                ..
-            })
-        ));
-    }
-
-    #[test]
-    fn recover_with_a_mistyped_key_says_so_and_counts_nothing() {
-        let (_dir, store, recovery_key) = new_vault_with_recovery();
-
-        let result = store.recover(&recovery_key[2..], NEW_MASTER);
-
-        assert!(matches!(result, Err(Error::BadRecoveryKey)));
-        assert!(store.lockout_remaining().is_none());
-        assert!(matches!(
-            store.unlock("still not it"),
-            Err(Error::WrongPassword {
-                attempts_left: 9,
-                ..
-            })
-        ));
-    }
-
-    #[test]
-    fn recover_without_a_recovery_key_returns_no_recovery() {
-        let (_dir, store) = new_vault();
-        let (_, some_key) = crypto::new_recovery_key();
-
-        let result = store.recover(&some_key, NEW_MASTER);
-
-        assert!(matches!(result, Err(Error::NoRecovery)));
-    }
-
-    #[test]
-    fn change_master_replaces_the_recovery_key() {
-        let (_dir, store, first) = new_vault_with_recovery();
-        let (mut session, _) = store.unlock(MASTER).unwrap();
-
-        let second = session.change_master(NEW_MASTER).unwrap().unwrap();
-
-        assert!(matches!(
-            store.recover(&first, MASTER),
-            Err(Error::WrongPassword { .. })
-        ));
-        assert!(store.recover(&second, MASTER).is_ok());
-    }
-
-    #[test]
-    fn change_master_without_recovery_issues_none() {
-        let (_dir, store) = new_vault();
-        let (mut session, _) = store.unlock(MASTER).unwrap();
-
-        let issued = session.change_master(NEW_MASTER).unwrap();
-
-        assert!(issued.is_none());
-        assert!(!store.has_recovery());
-    }
-
-    #[test]
-    fn set_recovery_turns_it_on_and_off() {
-        let (_dir, store) = new_vault();
-        let (mut session, _) = store.unlock(MASTER).unwrap();
-
-        let issued = session.set_recovery(true).unwrap().unwrap();
-        let on = store.has_recovery();
-        session.set_recovery(false).unwrap();
-
-        assert!(on);
-        assert!(!store.has_recovery());
-        assert!(matches!(
-            store.recover(&issued, NEW_MASTER),
-            Err(Error::NoRecovery)
-        ));
-    }
-
-    #[test]
-    fn a_new_recovery_key_from_another_session_does_not_lock_this_one() {
-        let (_dir, store, _) = new_vault_with_recovery();
-        let (mut app, _) = store.unlock(MASTER).unwrap();
-        let (mut other, _) = store.unlock(MASTER).unwrap();
-        other.set_recovery(true).unwrap();
-
-        app.put("default", "STILL_OPEN", "1").unwrap();
-
-        assert_eq!(keys(&app), vec!["STILL_OPEN".to_string()]);
-    }
-
-    #[test]
-    fn stripping_the_recovery_block_leaves_the_password_working() {
-        let (_dir, store, _) = new_vault_with_recovery();
-        let mut file = store.read().unwrap();
-        file.recovery = None;
-        store.write(&file, History::Keep).unwrap();
-
-        assert!(store.unlock(MASTER).is_ok());
-    }
-
-    #[test]
-    fn verify_master_with_a_wrong_password_counts_toward_the_lockout() {
-        let (_dir, store) = new_vault();
-        let (session, _) = store.unlock(MASTER).unwrap();
-
-        let wrong = session.verify_master("wrong password entirely");
+    fn a_wrong_password_counts_toward_the_lockout() {
+        let (_dir, store) = store();
+        store.create(MASTER, false).unwrap();
+
+        let wrong = store.unlock(OTHER);
 
         assert!(matches!(
             wrong,
@@ -935,156 +594,228 @@ mod tests {
                 ..
             })
         ));
-        assert!(session.verify_master(MASTER).is_ok());
+        assert!(store.unlock(MASTER).is_ok());
     }
 
     #[test]
-    fn export_writes_a_backup_that_restores_on_another_pc() {
-        let (dir, store) = new_vault();
-        let (mut session, _) = store.unlock(MASTER).unwrap();
-        session.put("web", "TOKEN", "t-1").unwrap();
-        let backup = dir.0.join("backup.lokey");
+    fn the_file_never_holds_a_value_in_the_clear() {
+        let (_dir, store) = store();
+        store.create(MASTER, false).unwrap();
+        let mut session = store.unlock(MASTER).unwrap();
+        session.put("web", "TOKEN", "plain-text-marker-123").unwrap();
 
-        session.export(&backup).unwrap();
-        let elsewhere = TempDir::new();
-        let (restored, _, recovery_key) = elsewhere.store().restore(&backup, MASTER).unwrap();
+        let bytes = fs::read(store.vault_path()).unwrap();
 
-        assert_eq!(restored.get("web", "TOKEN").unwrap().value, "t-1");
-        assert!(recovery_key.is_none());
-        assert!(elsewhere.store().unlock(MASTER).is_ok());
+        assert!(!bytes.windows(21).any(|w| w == b"plain-text-marker-123"));
+        assert!(!bytes.windows(5).any(|w| w == b"TOKEN"));
     }
 
     #[test]
-    fn restore_replaces_the_recovery_key_the_backup_carried() {
-        let (dir, store, first) = new_vault_with_recovery();
-        let (mut session, _) = store.unlock(MASTER).unwrap();
-        let backup = dir.0.join("backup.lokey");
-        session.export(&backup).unwrap();
-        let elsewhere = TempDir::new();
+    fn every_flipped_byte_of_the_file_stops_it_opening() {
+        let (_dir, store) = store();
+        store.create(MASTER, false).unwrap();
+        let session = store.unlock(MASTER).unwrap();
+        let file = store.locked(Store::read).unwrap();
+        let good = file.encode();
+        // One derivation, then every byte of the file flipped in turn.
+        for index in 0..good.len() {
+            let mut bad = good.clone();
+            bad[index] ^= 0x01;
+            let Ok(parsed) = VaultFile::parse(&bad) else {
+                continue;
+            };
+            let opened = parsed
+                .slot(SlotKind::Password)
+                .and_then(|slot| unwrap_slot(&parsed, slot, &session.kek).ok().flatten())
+                .and_then(|dek| open_body(&parsed, &dek).ok());
+            assert!(opened.is_none(), "flipping byte {index} still opened the vault");
+        }
+    }
 
-        let (_, _, second) = elsewhere.store().restore(&backup, MASTER).unwrap();
+    #[test]
+    fn a_header_with_a_weaker_but_legal_cost_does_not_open() {
+        let (_dir, store) = store();
+        store.create(MASTER, false).unwrap();
+        let mut bytes = fs::read(store.vault_path()).unwrap();
+        // 128 MiB → 64 MiB: still inside the bounds, so only the AAD catches it.
+        bytes[10..14].copy_from_slice(&(64u32 * 1024).to_le_bytes());
+        fs::write(store.vault_path(), &bytes).unwrap();
 
-        let second = second.unwrap();
         assert!(matches!(
-            elsewhere.store().recover(&first, NEW_MASTER),
+            store.unlock(MASTER),
             Err(Error::WrongPassword { .. })
         ));
-        assert!(elsewhere.store().recover(&second, NEW_MASTER).is_ok());
     }
 
     #[test]
-    fn restore_never_overwrites_an_existing_vault() {
-        let (dir, store) = new_vault();
-        let (mut session, _) = store.unlock(MASTER).unwrap();
-        let backup = dir.0.join("backup.lokey");
-        session.export(&backup).unwrap();
+    fn recovery_opens_and_issues_a_new_key_the_old_one_stops_working() {
+        let (_dir, store) = store();
+        let first = store.create(MASTER, true).unwrap().unwrap();
 
-        let result = store.restore(&backup, MASTER);
+        let (_, second) = store.recover(&first, OTHER).unwrap();
 
-        assert!(matches!(result, Err(Error::VaultExists)));
+        assert!(store.unlock(OTHER).is_ok());
+        assert!(matches!(
+            store.recover(&first, MASTER),
+            Err(Error::WrongPassword { .. })
+        ));
+        assert!(store.recover(&second, MASTER).is_ok());
     }
 
     #[test]
-    fn restore_with_a_wrong_password_writes_nothing() {
-        let (dir, store) = new_vault();
-        let (mut session, _) = store.unlock(MASTER).unwrap();
-        let backup = dir.0.join("backup.lokey");
-        session.export(&backup).unwrap();
-        let elsewhere = TempDir::new();
+    fn changing_the_password_leaves_an_old_copy_opening_only_the_old_contents() {
+        let (dir, store) = store();
+        store.create(MASTER, false).unwrap();
+        let mut session = store.unlock(MASTER).unwrap();
+        session.put("web", "A", "old").unwrap();
+        let old_copy = dir.path().join("old.saltcellar");
+        session.export(&old_copy).unwrap();
 
-        let result = elsewhere
-            .store()
-            .restore(&backup, "wrong password entirely");
+        session.change_master(OTHER).unwrap();
+        session.put("web", "A", "new").unwrap();
 
-        assert!(matches!(result, Err(Error::WrongPassword { .. })));
-        assert!(!elsewhere.store().exists());
+        assert!(matches!(store.unlock(MASTER), Err(Error::WrongPassword { .. })));
+        let old = VaultFile::parse(&fs::read(&old_copy).unwrap()).unwrap();
+        let slot = old.slot(SlotKind::Password).unwrap();
+        let kek = crypto::derive_key(MASTER.as_bytes(), &slot.salt, old.kdf).unwrap();
+        let dek = unwrap_slot(&old, slot, &kek).unwrap().unwrap();
+        assert_eq!(open_body(&old, &dek).unwrap().entries[0].value, "old");
     }
 
     #[test]
-    fn v2_vault_with_an_inbox_is_merged_and_upgraded_to_v3() {
-        let dir = TempDir::new();
-        let store = dir.store();
-        write_legacy(&store, 2, false, &[&inbox_record("NEW", "2")]);
+    fn another_window_changing_the_password_makes_this_session_stale() {
+        let (_dir, store) = store();
+        store.create(MASTER, false).unwrap();
+        let mut first = store.unlock(MASTER).unwrap();
+        let mut second = store.unlock(MASTER).unwrap();
 
-        let (session, report) = store.unlock(MASTER).unwrap();
+        second.change_master(OTHER).unwrap();
 
-        assert_eq!(report.changes.len(), 1);
-        assert_eq!(keys(&session), vec!["OLD".to_string(), "NEW".to_string()]);
-        let raw = fs::read_to_string(store.vault_path()).unwrap();
-        assert!(!raw.contains("inbox") && !raw.contains("public_key"));
-        assert_eq!(store.read().unwrap().version, VERSION);
-        assert_eq!(keys(&store.unlock(MASTER).unwrap().0).len(), 2);
+        assert!(matches!(first.put("web", "A", "x"), Err(Error::Stale)));
     }
 
     #[test]
-    fn v1_vault_with_a_deletion_check_opens_and_is_upgraded() {
-        let dir = TempDir::new();
-        let store = dir.store();
-        write_legacy(&store, 1, true, &[]);
+    fn two_windows_merge_instead_of_overwriting() {
+        let (_dir, store) = store();
+        store.create(MASTER, false).unwrap();
+        let mut first = store.unlock(MASTER).unwrap();
+        let mut second = store.unlock(MASTER).unwrap();
 
-        let (session, _) = store.unlock(MASTER).unwrap();
+        first.put("web", "A", "1").unwrap();
+        second.put("web", "B", "2").unwrap();
 
-        assert_eq!(keys(&session), vec!["OLD".to_string()]);
-        let raw = fs::read_to_string(store.vault_path()).unwrap();
-        assert!(!raw.contains("deletion"));
-        assert_eq!(store.read().unwrap().version, VERSION);
+        let session = store.unlock(MASTER).unwrap();
+        assert_eq!(session.entries().len(), 2);
     }
 
     #[test]
-    fn garbage_inbox_record_is_rejected_not_merged() {
-        let dir = TempDir::new();
-        let store = dir.store();
-        write_legacy(&store, 2, false, &[]);
-        let mut file = store.read().unwrap();
-        file.inbox
-            .push(b64(b"not a sealed record at all, just junk bytes"));
-        store.write(&file, History::Keep).unwrap();
-
-        let (session, report) = store.unlock(MASTER).unwrap();
-
-        assert_eq!(report.rejected, 1);
-        assert_eq!(keys(&session), vec!["OLD".to_string()]);
-    }
-
-    #[test]
-    fn modified_body_reads_as_wrong_password() {
-        let (_dir, store) = new_vault();
-        let mut file = store.read().unwrap();
-        let mut ct = unb64(&file.body.ct).unwrap();
-        ct[0] ^= 1;
-        file.body.ct = b64(&ct);
-        store.write(&file, History::Keep).unwrap();
-
-        let result = store.unlock(MASTER);
-
-        assert!(matches!(result, Err(Error::WrongPassword { .. })));
-    }
-
-    #[test]
-    fn raised_cost_in_the_header_reads_as_wrong_password() {
-        let (_dir, store) = new_vault();
-        let mut file = store.read().unwrap();
-        file.kdf.t += 1;
-        store.write(&file, History::Keep).unwrap();
-
-        let result = store.unlock(MASTER);
-
-        assert!(matches!(result, Err(Error::WrongPassword { .. })));
-    }
-
-    #[test]
-    fn projects_lists_default_first_with_counts() {
-        let (_dir, store) = new_vault();
-        let (mut session, _) = store.unlock(MASTER).unwrap();
+    fn export_then_restore_on_an_empty_folder() {
+        let (dir, store) = store();
+        store.create(MASTER, true).unwrap();
+        let mut session = store.unlock(MASTER).unwrap();
         session.put("web", "A", "1").unwrap();
-        session.put("default", "B", "2").unwrap();
-        session.put("web", "C", "3").unwrap();
+        let backup = dir.path().join("backup.saltcellar");
+        session.export(&backup).unwrap();
 
-        let projects = session.projects();
+        let other_dir = tempfile::tempdir().unwrap();
+        let (restored, recovery) = Store::at(other_dir.path()).restore(&backup, MASTER).unwrap();
+
+        assert_eq!(restored.get("web", "A").unwrap().value, "1");
+        assert!(recovery.is_some());
+        assert!(matches!(
+            store.restore(&backup, MASTER),
+            Err(Error::VaultExists)
+        ));
+    }
+
+    #[test]
+    fn deleting_and_truncating_rewrite_the_bak_file() {
+        let (dir, store) = store();
+        store.create(MASTER, false).unwrap();
+        let mut session = store.unlock(MASTER).unwrap();
+        session.put("web", "A", "1").unwrap();
+        session.put("web", "B", "2").unwrap();
+
+        session.delete_key("web", "a").unwrap();
+        assert_eq!(
+            fs::read(dir.path().join("vault.saltcellar.bak")).unwrap(),
+            fs::read(store.vault_path()).unwrap()
+        );
+        assert_eq!(session.truncate().unwrap(), 1);
+        assert!(session.entries().is_empty());
+    }
+
+    #[test]
+    fn projects_count_entries_with_default_first() {
+        let (_dir, store) = store();
+        store.create(MASTER, false).unwrap();
+        let mut session = store.unlock(MASTER).unwrap();
+        session.put("zeta", "A", "1").unwrap();
+        session.put("default", "B", "2").unwrap();
+        session.put("alpha", "C", "3").unwrap();
+        session.put("Alpha", "D", "4").unwrap();
 
         assert_eq!(
-            projects,
-            vec![("default".to_string(), 1), ("web".to_string(), 2)]
+            session.projects(),
+            vec![
+                (String::from("default"), 1),
+                (String::from("alpha"), 2),
+                (String::from("zeta"), 1)
+            ]
         );
+    }
+
+    #[test]
+    fn a_body_parse_error_never_quotes_the_contents() {
+        let mut plain = 20u32.to_le_bytes().to_vec();
+        plain.extend_from_slice(br#"{"entries":"secret"}"#);
+
+        let message = unpack(&plain).err().unwrap().to_string();
+
+        assert!(!message.contains("secret"));
+    }
+
+    #[test]
+    fn entry_debug_output_hides_the_value() {
+        let printed = format!("{:?}", body_with(&[("web", "K", "sk-live-123")]).entries[0]);
+
+        assert!(!printed.contains("sk-live-123"));
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+
+        #[test]
+        fn pack_unpack_round_trips_and_pads(entries in proptest::collection::vec(
+            ("[a-z]{1,8}", "[A-Z_]{1,12}", ".{0,200}"), 0..30)) {
+            let body = Body {
+                entries: entries.iter().map(|(p, k, v)| Entry {
+                    project: p.clone(), key: k.clone(), value: v.clone(), updated: 7,
+                }).collect(),
+            };
+            let packed = pack(&body).unwrap();
+            prop_assert_eq!(packed.len() % PAD_TO, 0);
+            let back = unpack(&packed).unwrap();
+            prop_assert_eq!(back.entries.len(), body.entries.len());
+            for (a, b) in back.entries.iter().zip(body.entries.iter()) {
+                prop_assert_eq!(&a.value, &b.value);
+            }
+        }
+
+        #[test]
+        fn reseal_open_round_trips_under_any_data_key(dek in any::<[u8; KEY_LEN]>(),
+                                                      value in ".{0,500}") {
+            let dek = Zeroizing::new(dek);
+            let body = body_with(&[("p", "K", &value)]);
+            let mut file = VaultFile {
+                kdf: KdfParams::DEFAULT,
+                slots: vec![wrap(KdfParams::DEFAULT, SlotKind::Password, [1; SALT_LEN], &dek, &dek)],
+                body_nonce: [0; crypto::NONCE_LEN],
+                body: Vec::new(),
+            };
+            reseal(&dek, &body, &mut file).unwrap();
+            let parsed = VaultFile::parse(&file.encode()).unwrap();
+            prop_assert_eq!(&open_body(&parsed, &dek).unwrap().entries[0].value, &value);
+        }
     }
 }

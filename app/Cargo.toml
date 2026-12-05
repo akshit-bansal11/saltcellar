@@ -1,0 +1,34 @@
+[package]
+name = "saltcellar-app"
+description = "Saltcellar desktop app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[[bin]]
+name = "saltcellar"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2.8.0", features = [] }
+
+[dependencies]
+saltcellar-core.workspace = true
+serde.workspace = true
+# custom-protocol: serve the page from the binary, never from a dev server,
+# so a plain `cargo build` makes the real app without the Tauri CLI or npm.
+tauri = { version = "2.13.0", features = ["custom-protocol"] }
+
+# The Save and Open dialogs (file_dialog.rs), called directly so the page
+# needs no filesystem permission and no dialog plugin.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_UI_Controls_Dialogs"] }
+
+[target.'cfg(not(windows))'.dependencies]
+rfd = "0.18.0"
+
+[lints]
+workspace = true

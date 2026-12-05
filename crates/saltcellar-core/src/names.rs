@@ -8,9 +8,8 @@ const MAX_NAME_CHARS: usize = 128;
 pub const MAX_VALUE_BYTES: usize = 64 * 1024;
 
 /// Letters, digits, spaces and `_ - . / @ + :`. A name is shown and matched,
-/// never run, so the old shell-safe rule of the removed command line was
-/// relaxed in 1.1.0. `=` stays banned: vaults written by the command line
-/// relied on it.
+/// never run; the narrow set keeps out control and formatting characters
+/// that could make one key look like another.
 pub fn check_name(kind: &str, name: &str) -> Result<()> {
     if name.is_empty() {
         return Err(Error::InvalidName(format!("{kind} name is empty")));

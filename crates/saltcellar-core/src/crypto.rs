@@ -1,19 +1,17 @@
-//! Every cryptographic primitive Saltcellar uses, in one file.
+//! The vault's symmetric primitives, in one file. Nothing here is a new
+//! primitive: XChaCha20-Poly1305 and Argon2id come from RustCrypto, and the
+//! operating system's random number generator from `getrandom`.
 //!
-//! - AES-256-GCM seals the vault body under a random data key, and seals that
-//!   data key under each key allowed to open the vault.
-//! - Argon2id derives those keys from the master password and the recovery key.
-//! - HPKE (RFC 9180, DHKEM-X25519 / HKDF-SHA256 / AES-256-GCM) only opens the
-//!   sealed inbox of a v1/v2 vault, written by the removed command line.
+//! Why symmetric only: the vault never leaves the device through a key
+//! exchange, so there is no public-key step for a quantum computer to break.
+//! Grover's algorithm at best halves the strength of a 256-bit key, which
+//! leaves about 128 bits. See docs/DESIGN.md, "Where post-quantum is used".
 
-use aes_gcm::{
-    Aes256Gcm, Nonce,
+use argon2::{Algorithm, Argon2, Params, Version};
+use chacha20poly1305::{
+    XChaCha20Poly1305, XNonce,
     aead::{Aead, KeyInit, Payload},
 };
-use argon2::{Algorithm, Argon2, Params, Version};
-use base64::{Engine, engine::general_purpose::STANDARD};
-use hpke::{Deserializable, OpModeR, aead::AesGcm256, kdf::HkdfSha256, kem::X25519HkdfSha256};
-use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use crate::{Error, Result};
@@ -22,18 +20,14 @@ pub const KEY_LEN: usize = 32;
 /// A key held in memory, zeroed when dropped.
 pub type Key = Zeroizing<[u8; KEY_LEN]>;
 pub const SALT_LEN: usize = 16;
-const NONCE_LEN: usize = 12;
-/// An X25519 encapsulated key is 32 bytes; it prefixes every inbox record.
-const ENCAPPED_LEN: usize = 32;
+/// 192-bit nonces: drawn at random for every seal, a collision is not a
+/// practical concern at any number of saves a person will make.
+pub const NONCE_LEN: usize = 24;
+pub const TAG_LEN: usize = 16;
 
-type Kem = X25519HkdfSha256;
-/// Keeps the name the app had when v1/v2 inboxes were sealed: changing it
-/// would make those records unreadable.
-const HPKE_INFO: &[u8] = b"lokey inbox v1";
-
-/// Argon2id cost, stored in the vault header so it can be raised later
-/// without breaking existing vaults.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// Argon2id cost, stored in the vault header and bound into every slot's
+/// associated data, so it can be raised later without breaking old vaults.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct KdfParams {
     pub m_kib: u32,
     pub t: u32,
@@ -41,25 +35,27 @@ pub struct KdfParams {
 }
 
 impl KdfParams {
-    /// SECURITY-SPEC SEC-05: Argon2id at 64 MiB, t=3, p=1, above the OWASP
-    /// floor of 19 MiB, t=2, p=1. Never lowered, not even for tests.
+    /// 128 MiB, 3 passes, 1 lane: about 0.3–0.6 s on a current laptop, and
+    /// well above the OWASP floor (19 MiB, t=2). Never lowered, even in tests.
     pub const DEFAULT: Self = Self {
-        m_kib: 64 * 1024,
+        m_kib: 128 * 1024,
         t: 3,
         p: 1,
     };
 
-    /// Refuse headers asking for less than the OWASP floor (a downgraded
-    /// file) or more than 1 GiB (a file crafted to exhaust memory on open).
+    /// A header asking for less than 64 MiB or 2 passes is a downgraded file;
+    /// more than 1 GiB, 10 passes or 4 lanes is a file made to exhaust memory
+    /// or time on open. Both are refused before any derivation runs.
     pub fn check(&self) -> Result<()> {
-        let sane = (19 * 1024..=1024 * 1024).contains(&self.m_kib)
-            && (1..=16).contains(&self.t)
-            && (1..=8).contains(&self.p);
+        let sane = (64 * 1024..=1024 * 1024).contains(&self.m_kib)
+            && (2..=10).contains(&self.t)
+            && (1..=4).contains(&self.p);
         if sane {
             Ok(())
         } else {
             Err(Error::Corrupt(
-                "vault header has unsafe key-derivation settings".into(),
+                "The vault header has unsafe key-derivation settings, so it was not opened."
+                    .into(),
             ))
         }
     }
@@ -72,133 +68,110 @@ pub fn random<const N: usize>() -> [u8; N] {
     bytes
 }
 
-pub fn derive_key(
-    password: &[u8],
-    salt: &[u8],
-    params: KdfParams,
-) -> Result<Zeroizing<[u8; KEY_LEN]>> {
+pub fn new_key() -> Key {
+    Zeroizing::new(random())
+}
+
+/// Argon2id with the vault's checked parameters.
+pub fn derive_key(secret: &[u8], salt: &[u8; SALT_LEN], params: KdfParams) -> Result<Key> {
     params.check()?;
-    let argon_params = Params::new(params.m_kib, params.t, params.p, Some(KEY_LEN))
-        .map_err(|err| Error::Corrupt(format!("key-derivation settings rejected: {err}")))?;
+    argon2id(secret, salt, params.m_kib, params.t, params.p)
+}
+
+/// Argon2id v1.3 with the given cost and no bounds check: the importer reads
+/// 1.x backups, whose floor (19 MiB) was lower, and checks them itself.
+pub(crate) fn argon2id(secret: &[u8], salt: &[u8], m_kib: u32, t: u32, p: u32) -> Result<Key> {
+    let params = Params::new(m_kib, t, p, Some(KEY_LEN))
+        .map_err(|_| Error::Corrupt("The key-derivation settings were rejected.".into()))?;
     let mut key = Zeroizing::new([0u8; KEY_LEN]);
-    Argon2::new(Algorithm::Argon2id, Version::V0x13, argon_params)
-        .hash_password_into(password, salt, key.as_mut())
-        .map_err(|err| Error::Corrupt(format!("key derivation failed: {err}")))?;
+    Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
+        .hash_password_into(secret, salt, key.as_mut())
+        .map_err(|_| Error::Corrupt("Key derivation failed.".into()))?;
     Ok(key)
 }
 
-/// AES-256-GCM output: a fresh random nonce and the ciphertext with its tag.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Sealed {
-    pub nonce: String,
-    pub ct: String,
-}
-
-pub fn seal(key: &[u8; KEY_LEN], plaintext: &[u8], aad: &[u8]) -> Sealed {
-    let cipher = Aes256Gcm::new(&(*key).into());
-    let nonce_bytes: [u8; NONCE_LEN] = random();
-    let ct = cipher
+/// XChaCha20-Poly1305 under a fresh random nonce. Returns the nonce and the
+/// ciphertext with its 16-byte tag.
+pub fn seal(key: &[u8; KEY_LEN], plaintext: &[u8], aad: &[u8]) -> ([u8; NONCE_LEN], Vec<u8>) {
+    let nonce: [u8; NONCE_LEN] = random();
+    let ct = XChaCha20Poly1305::new(&(*key).into())
         .encrypt(
-            &Nonce::from(nonce_bytes),
+            &XNonce::from(nonce),
             Payload {
                 msg: plaintext,
                 aad,
             },
         )
-        // Only fails on inputs of 64 GiB and up, which the size caps rule out.
-        .expect("AES-GCM input within size limits");
-    Sealed {
-        nonce: b64(&nonce_bytes),
-        ct: b64(&ct),
-    }
+        // Fails only past 256 GiB of input; the 64 MiB file cap rules it out.
+        .expect("XChaCha20-Poly1305 input within size limits");
+    (nonce, ct)
 }
 
-/// `None` means authentication failed: a wrong key or a modified file. GCM
-/// cannot tell those apart, and callers treat both as "wrong password".
+/// `None` when authentication fails: a wrong key or a modified file. The tag
+/// cannot tell those apart; callers decide which one it means.
 pub fn open(
     key: &[u8; KEY_LEN],
-    sealed: &Sealed,
+    nonce: &[u8; NONCE_LEN],
+    ciphertext: &[u8],
     aad: &[u8],
-) -> Result<Option<Zeroizing<Vec<u8>>>> {
-    let nonce_bytes: [u8; NONCE_LEN] = unb64(&sealed.nonce)?
-        .try_into()
-        .map_err(|_| Error::Corrupt("vault nonce has the wrong length".into()))?;
-    let ct = unb64(&sealed.ct)?;
-    let cipher = Aes256Gcm::new(&(*key).into());
-    Ok(cipher
-        .decrypt(&Nonce::from(nonce_bytes), Payload { msg: &ct, aad })
+) -> Option<Zeroizing<Vec<u8>>> {
+    XChaCha20Poly1305::new(&(*key).into())
+        .decrypt(
+            &XNonce::from(*nonce),
+            Payload {
+                msg: ciphertext,
+                aad,
+            },
+        )
         .ok()
-        .map(Zeroizing::new))
+        .map(Zeroizing::new)
 }
 
-/// `None` means the record was not sealed to this key or was modified.
-pub fn inbox_open(secret_key: &[u8], record: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
-    if record.len() <= ENCAPPED_LEN {
-        return None;
-    }
-    let (encapped, ct) = record.split_at(ENCAPPED_LEN);
-    let sk = <Kem as hpke::Kem>::PrivateKey::from_bytes(secret_key).ok()?;
-    let encapped = <Kem as hpke::Kem>::EncappedKey::from_bytes(encapped).ok()?;
-    hpke::single_shot_open::<AesGcm256, HkdfSha256, Kem>(
-        &OpModeR::Base,
-        &sk,
-        &encapped,
-        HPKE_INFO,
-        ct,
-        b"",
-    )
-    .ok()
-    .map(Zeroizing::new)
-}
-
-pub fn new_key() -> Key {
-    Zeroizing::new(random())
-}
-
-/// Opens a sealed key. `None` means `kek` is the wrong key or the file was
-/// modified, exactly as for `open`.
-pub fn open_key(kek: &[u8; KEY_LEN], sealed: &Sealed, aad: &[u8]) -> Result<Option<Key>> {
-    let Some(plain) = open(kek, sealed, aad)? else {
-        return Ok(None);
-    };
-    if plain.len() != KEY_LEN {
-        return Err(Error::Corrupt("vault data key has the wrong length".into()));
-    }
-    let mut key = Zeroizing::new([0u8; KEY_LEN]);
-    key.copy_from_slice(&plain);
-    Ok(Some(key))
-}
-
-/// 160 random bits, written as 32 Crockford base32 characters in groups of
-/// four. At that size it needs no slow derivation to resist guessing; it goes
-/// through Argon2id anyway, so one code path derives every key.
-pub const RECOVERY_BYTES: usize = 20;
+/// 256 random bits, so a recovery key keeps about 128 bits of strength even
+/// against Grover's algorithm. Written as 52 Crockford base32 characters.
+pub const RECOVERY_BYTES: usize = 32;
+const RECOVERY_CHARS: usize = 52;
 const CROCKFORD: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
+/// A new recovery key, as bytes and as the text the owner writes down:
+/// `ABCD-EFGH-…`, 13 groups of four.
 pub fn new_recovery_key() -> (Zeroizing<[u8; RECOVERY_BYTES]>, Zeroizing<String>) {
     let bytes = Zeroizing::new(random::<RECOVERY_BYTES>());
-    let mut text = Zeroizing::new(String::with_capacity(39));
-    let (mut acc, mut bits, mut written) = (0u32, 0u32, 0usize);
-    for &byte in bytes.iter() {
-        acc = ((acc << 8) | u32::from(byte)) & 0x1FFF;
-        bits += 8;
-        while bits >= 5 {
-            bits -= 5;
-            if written > 0 && written % 4 == 0 {
-                text.push('-');
-            }
-            text.push(char::from(CROCKFORD[((acc >> bits) & 31) as usize]));
-            written += 1;
-        }
-    }
+    let text = encode_recovery_key(&bytes);
     (bytes, text)
 }
 
-/// Reads a recovery key as a person types it: any case, with or without the
-/// dashes and spaces, and O, I or L read as 0, 1 and 1. `None` when it is not
-/// 32 such characters.
+fn encode_recovery_key(bytes: &[u8; RECOVERY_BYTES]) -> Zeroizing<String> {
+    fn push(text: &mut String, written: &mut usize, value: u32) {
+        if *written > 0 && *written % 4 == 0 {
+            text.push('-');
+        }
+        text.push(char::from(CROCKFORD[(value & 31) as usize]));
+        *written += 1;
+    }
+    let mut text = Zeroizing::new(String::with_capacity(RECOVERY_CHARS + RECOVERY_CHARS / 4));
+    let (mut acc, mut bits, mut written) = (0u32, 0u32, 0usize);
+    for &byte in bytes {
+        // At most 4 bits are left over before this byte, so 12 bits suffice.
+        acc = ((acc << 8) | u32::from(byte)) & 0xFFF;
+        bits += 8;
+        while bits >= 5 {
+            bits -= 5;
+            push(&mut text, &mut written, acc >> bits);
+        }
+    }
+    if bits > 0 {
+        // 256 = 51 × 5 + 1: the last character carries one bit and four zeros.
+        push(&mut text, &mut written, acc << (5 - bits));
+    }
+    text
+}
+
+/// Reads a recovery key as a person types it: any case, with or without
+/// dashes and spaces, O read as 0 and I or L as 1. `None` unless it is
+/// exactly 52 such characters whose four padding bits are zero.
 pub fn parse_recovery_key(text: &str) -> Option<Zeroizing<[u8; RECOVERY_BYTES]>> {
-    let mut bytes = Zeroizing::new([0u8; RECOVERY_BYTES]);
+    let mut out = Zeroizing::new([0u8; RECOVERY_BYTES]);
     let (mut acc, mut bits, mut len, mut chars) = (0u32, 0u32, 0usize, 0usize);
     for c in text.chars() {
         let c = match c.to_ascii_uppercase() {
@@ -210,184 +183,147 @@ pub fn parse_recovery_key(text: &str) -> Option<Zeroizing<[u8; RECOVERY_BYTES]>>
         };
         let value = CROCKFORD.iter().position(|&known| char::from(known) == c)?;
         chars += 1;
+        if chars > RECOVERY_CHARS {
+            return None;
+        }
         acc = ((acc << 5) | u32::try_from(value).ok()?) & 0x1FFF;
         bits += 5;
         if bits >= 8 {
             bits -= 8;
-            *bytes.get_mut(len)? = ((acc >> bits) & 0xFF) as u8;
+            *out.get_mut(len)? = ((acc >> bits) & 0xFF) as u8;
             len += 1;
         }
     }
-    (chars == 32 && len == RECOVERY_BYTES).then_some(bytes)
-}
-
-pub fn b64(bytes: &[u8]) -> String {
-    STANDARD.encode(bytes)
-}
-
-pub fn unb64(text: &str) -> Result<Vec<u8>> {
-    STANDARD
-        .decode(text)
-        .map_err(|_| Error::Corrupt("vault contains invalid base64".into()))
-}
-
-/// What the removed command line did, kept so tests can build a v2 vault
-/// with an inbox and prove the app still opens it.
-#[cfg(test)]
-pub mod legacy {
-    use hpke::{Kem as _, OpModeS, Serializable};
-
-    use super::*;
-
-    pub struct KeyPair {
-        pub secret: Vec<u8>,
-        pub public: Vec<u8>,
-    }
-
-    pub fn gen_keypair() -> KeyPair {
-        let (sk, pk) = Kem::gen_keypair();
-        KeyPair {
-            secret: sk.to_bytes().to_vec(),
-            public: pk.to_bytes().to_vec(),
-        }
-    }
-
-    pub fn inbox_seal(public_key: &[u8], plaintext: &[u8]) -> Vec<u8> {
-        let pk = <Kem as hpke::Kem>::PublicKey::from_bytes(public_key).unwrap();
-        let (encapped, ct) = hpke::single_shot_seal::<AesGcm256, HkdfSha256, Kem>(
-            &OpModeS::Base,
-            &pk,
-            HPKE_INFO,
-            plaintext,
-            b"",
-        )
-        .unwrap();
-        let mut record = encapped.to_bytes().to_vec();
-        record.extend_from_slice(&ct);
-        record
-    }
+    (chars == RECOVERY_CHARS && len == RECOVERY_BYTES && bits == 4 && acc & 0xF == 0)
+        .then_some(out)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{legacy::*, *};
+    use proptest::prelude::*;
+
+    use super::*;
 
     const AAD: &[u8] = b"header";
 
     #[test]
-    fn seal_then_open_with_same_key_returns_plaintext() {
+    fn seal_then_open_returns_the_plaintext() {
         let key = [7u8; KEY_LEN];
-
-        let sealed = seal(&key, b"postgres://db", AAD);
+        let (nonce, ct) = seal(&key, b"postgres://db", AAD);
 
         assert_eq!(
-            open(&key, &sealed, AAD).unwrap().unwrap().as_slice(),
+            open(&key, &nonce, &ct, AAD).unwrap().as_slice(),
             b"postgres://db"
         );
+        assert_eq!(ct.len(), b"postgres://db".len() + TAG_LEN);
     }
 
     #[test]
-    fn open_with_other_key_fails_authentication() {
-        let sealed = seal(&[7u8; KEY_LEN], b"secret", AAD);
+    fn open_with_another_key_or_aad_fails() {
+        let (nonce, ct) = seal(&[7u8; KEY_LEN], b"secret", AAD);
 
-        let opened = open(&[8u8; KEY_LEN], &sealed, AAD).unwrap();
+        assert!(open(&[8u8; KEY_LEN], &nonce, &ct, AAD).is_none());
+        assert!(open(&[7u8; KEY_LEN], &nonce, &ct, b"downgraded").is_none());
+    }
 
-        assert!(opened.is_none());
+    /// The draft-irtf-cfrg-xchacha-03 A.3.1 vector through this module's own
+    /// `open`, proving the wrapper passes key, nonce and AAD in the right order.
+    #[test]
+    fn open_reads_the_xchacha_draft_vector() {
+        let hex = |t: &str| crate::release::from_hex(t).unwrap();
+        let key: [u8; KEY_LEN] =
+            hex("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f")
+                .try_into()
+                .unwrap();
+        let nonce: [u8; NONCE_LEN] = hex("404142434445464748494a4b4c4d4e4f5051525354555657")
+            .try_into()
+            .unwrap();
+        let mut ct = hex(
+            "bd6d179d3e83d43b9576579493c0e939572a1700252bfaccbed2902c21396cbb731c7f1b0b4aa6440bf3a82f4eda7e39ae64c6708c54c216cb96b72e1213b4522f8c9ba40db5d945b11b69b982c1bb9e3f3fac2bc369488f76b2383565d3fff921f9664c97637da9768812f615c68b13b52e",
+        );
+        ct.extend_from_slice(&hex("c0875924c1c7987947deafd8780acf49"));
+
+        let plain = open(&key, &nonce, &ct, &hex("50515253c0c1c2c3c4c5c6c7")).unwrap();
+
+        assert!(plain.starts_with(b"Ladies and Gentlemen of the class of '99"));
     }
 
     #[test]
-    fn open_with_changed_aad_fails_authentication() {
+    fn every_seal_draws_a_fresh_nonce() {
         let key = [7u8; KEY_LEN];
-        let sealed = seal(&key, b"secret", AAD);
 
-        let opened = open(&key, &sealed, b"downgraded header").unwrap();
-
-        assert!(opened.is_none());
+        assert_ne!(seal(&key, b"same", AAD).0, seal(&key, b"same", AAD).0);
     }
 
     #[test]
-    fn seal_twice_uses_fresh_nonces() {
-        let key = [7u8; KEY_LEN];
-
-        let first = seal(&key, b"same", AAD);
-        let second = seal(&key, b"same", AAD);
-
-        assert_ne!(first.nonce, second.nonce);
-    }
-
-    #[test]
-    fn inbox_record_opens_only_with_matching_secret_key() {
-        let pair = gen_keypair();
-        let other = gen_keypair();
-        let record = inbox_seal(&pair.public, b"API_KEY=1");
-
-        let opened = inbox_open(&pair.secret, &record);
-        let wrong = inbox_open(&other.secret, &record);
-
-        assert_eq!(opened.unwrap().as_slice(), b"API_KEY=1");
-        assert!(wrong.is_none());
-    }
-
-    #[test]
-    fn inbox_record_with_flipped_bit_is_rejected() {
-        let pair = gen_keypair();
-        let mut record = inbox_seal(&pair.public, b"value");
-        let last = record.len() - 1;
-        record[last] ^= 1;
-
-        assert!(inbox_open(&pair.secret, &record).is_none());
-    }
-
-    #[test]
-    fn recovery_key_reads_back_as_typed_carelessly() {
+    fn recovery_key_round_trips_and_reads_back_as_typed_carelessly() {
         let (bytes, text) = new_recovery_key();
         let sloppy = text.to_lowercase().replace('-', " ").replace('0', "o");
 
-        let parsed = parse_recovery_key(&sloppy).unwrap();
-
-        assert_eq!(text.len(), 39);
-        assert_eq!(*parsed, *bytes);
+        assert_eq!(text.len(), 52 + 12);
+        assert_eq!(*parse_recovery_key(&sloppy).unwrap(), *bytes);
     }
 
     #[test]
-    fn recovery_key_with_a_character_missing_or_extra_is_refused() {
+    fn recovery_key_of_the_wrong_length_or_padding_is_refused() {
         let (_, text) = new_recovery_key();
 
         assert!(parse_recovery_key(&text[1..]).is_none());
         assert!(parse_recovery_key(&format!("{}A", text.as_str())).is_none());
-        assert!(parse_recovery_key("not a recovery key at all, no way").is_none());
+        // The last character's low four bits are padding and must be zero.
+        let mut bad = text.to_string();
+        bad.pop();
+        bad.push('1');
+        assert!(parse_recovery_key(&bad).is_none());
+        assert!(parse_recovery_key("not a recovery key at all").is_none());
     }
 
     #[test]
-    fn open_key_with_the_wrong_key_is_none() {
-        let data_key = new_key();
-        let sealed = seal(&[7u8; KEY_LEN], &data_key[..], AAD);
-
-        let right = open_key(&[7u8; KEY_LEN], &sealed, AAD).unwrap().unwrap();
-        let wrong = open_key(&[8u8; KEY_LEN], &sealed, AAD).unwrap();
-
-        assert_eq!(*right, *data_key);
-        assert!(wrong.is_none());
-    }
-
-    #[test]
-    fn derive_key_is_deterministic_for_same_inputs() {
-        let salt = [1u8; SALT_LEN];
-
-        let first = derive_key(b"correct horse battery", &salt, KdfParams::DEFAULT).unwrap();
-        let second = derive_key(b"correct horse battery", &salt, KdfParams::DEFAULT).unwrap();
-
-        assert_eq!(*first, *second);
-    }
-
-    #[test]
-    fn kdf_params_below_owasp_floor_are_refused() {
+    fn kdf_settings_outside_the_bounds_are_refused() {
         let weak = KdfParams {
-            m_kib: 1024,
-            t: 1,
+            m_kib: 19 * 1024,
+            t: 2,
+            p: 1,
+        };
+        let huge = KdfParams {
+            m_kib: 4 * 1024 * 1024,
+            t: 3,
             p: 1,
         };
 
+        assert!(KdfParams::DEFAULT.check().is_ok());
         assert!(matches!(weak.check(), Err(Error::Corrupt(_))));
+        assert!(matches!(huge.check(), Err(Error::Corrupt(_))));
+    }
+
+    proptest! {
+        #[test]
+        fn seal_open_round_trips(plain in proptest::collection::vec(any::<u8>(), 0..4096),
+                                 aad in proptest::collection::vec(any::<u8>(), 0..64),
+                                 key in any::<[u8; KEY_LEN]>()) {
+            let (nonce, ct) = seal(&key, &plain, &aad);
+            prop_assert_eq!(open(&key, &nonce, &ct, &aad).unwrap().as_slice(), plain.as_slice());
+        }
+
+        #[test]
+        fn any_flipped_bit_fails_authentication(plain in proptest::collection::vec(any::<u8>(), 1..512),
+                                                bit in any::<usize>()) {
+            let key = [9u8; KEY_LEN];
+            let (nonce, mut ct) = seal(&key, &plain, AAD);
+            let bit = bit % (ct.len() * 8);
+            ct[bit / 8] ^= 1 << (bit % 8);
+            prop_assert!(open(&key, &nonce, &ct, AAD).is_none());
+        }
+
+        #[test]
+        fn recovery_key_parse_never_panics(text in ".{0,80}") {
+            let _ = parse_recovery_key(&text);
+        }
+
+        #[test]
+        fn recovery_key_encoding_round_trips(bytes in any::<[u8; RECOVERY_BYTES]>()) {
+            let text = encode_recovery_key(&bytes);
+            prop_assert_eq!(*parse_recovery_key(&text).unwrap(), bytes);
+        }
     }
 }

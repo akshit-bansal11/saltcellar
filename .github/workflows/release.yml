@@ -1,33 +1,23 @@
-# Builds and publishes a release when a version tag is pushed (v0.4.0, ...).
-# Separate from ci.yml on purpose: a green build never implies a release.
+# Builds, checksums, signs (Ed25519 + ML-DSA-65) and attests a release, then
+# opens it as a DRAFT. Nothing is published until the maintainer publishes the
+# draft by hand.
 #
-# Three jobs: version reads and checks the version; build compiles each platform with a read-only token; publish, the only job with write permissions, runs no npm or cargo and only names, sums, attests and releases the files the builds uploaded.
-#
-# The release carries Saltcellar-<version>.exe (Windows, portable), Saltcellar-<version>-macos-universal.dmg, Saltcellar-<version>-linux-x86_64.AppImage and Saltcellar-<version>-linux-amd64.deb, plus SHA256SUMS.txt and a build provenance attestation.
-# That gave up the permanent releases/latest/download link, which
-# the README no longer uses.
-#
-# Running this by hand instead builds the same files from whatever the branch
-# holds and attaches them to a DRAFT release. A draft is visible only to accounts
-# with push access, and GitHub does not create its git tag until it is
-# published, so nothing reaches the public: no tag, no entry on the releases
-# page, and releases/latest keeps pointing at the last real release. That is
-# how a build gets onto the owner's PC for testing (an upgrade from lokey, say)
-# without announcing a version.
+# Tags are `saltcellar-vX.Y.Z`: the rebuilt app starts again at 1.0.0, and
+# `v1.0.0` / `v1.1.0` already name releases of the legacy app (tag
+# legacy-1.1.0-final), which must keep their tags.
 name: release
 
 on:
   push:
-    tags: ["v*"]
-  workflow_dispatch:
-    inputs:
-      label:
-        description: "Name for the draft build (the run number is appended, so it never collides)"
-        default: "test-build"
-        required: false
+    tags: ["saltcellar-v*"]
+  workflow_dispatch: # a dry run: builds, sums and signs, no release
 
 permissions:
   contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  LINUX_DEPS: libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libxdo-dev
 
 jobs:
   version:
@@ -38,35 +28,26 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
-      # The app reports the version in tauri.conf.json. A tagged run must match
-      # it in all three version files. A hand-run draft has no tag, so it is
-      # named for that version plus the run number, which keeps two drafts of
-      # the same version apart once they are on the PC.
-      - name: Version
-        id: version
-        shell: pwsh
+      - id: version
+        name: Tag, Cargo.toml and tauri.conf.json agree
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
-          $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
-          if ("${{ github.event_name }}" -eq "push") {
-            $tag = "${{ github.ref_name }}".TrimStart('v')
-            if ($tag -ne $version) { throw "tag v$tag does not match version $version in tauri.conf.json" }
-            $cargo = [regex]::Match((Get-Content Cargo.toml -Raw), '(?m)^version = "([^"]+)"').Groups[1].Value
-            if ($tag -ne $cargo) { throw "tag v$tag does not match version $cargo in Cargo.toml" }
-            $npm = (Get-Content package.json -Raw | ConvertFrom-Json).version
-            if ($tag -ne $npm) { throw "tag v$tag does not match version $npm in package.json" }
-            $name = $version
-          } else {
-            $name = "$version-draft.${{ github.run_number }}"
-          }
-          "version=$name" >> $env:GITHUB_OUTPUT
+          cargo_version=$(grep -m1 '^version = ' Cargo.toml | cut -d'"' -f2)
+          tauri_version=$(grep -m1 '"version"' app/tauri.conf.json | cut -d'"' -f4)
+          if [ "$cargo_version" != "$tauri_version" ]; then
+            echo "Cargo.toml says $cargo_version, tauri.conf.json says $tauri_version" >&2; exit 1
+          fi
+          if [ "$REF_TYPE" = "tag" ] && [ "$REF_NAME" != "saltcellar-v$cargo_version" ]; then
+            echo "Tag $REF_NAME does not match version $cargo_version" >&2; exit 1
+          fi
+          echo "version=$cargo_version" >> "$GITHUB_OUTPUT"
 
   build:
     needs: version
-    permissions:
-      contents: read
     strategy:
-      fail-fast: false
+      fail-fast: true
       matrix:
         include:
           - name: windows
@@ -79,69 +60,50 @@ jobs:
             os: ubuntu-22.04
             args: --bundles appimage,deb
     runs-on: ${{ matrix.os }}
-    env:
-      VERSION: ${{ needs.version.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
           persist-credentials: false
-      - name: Linux build dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libxdo-dev
-      # No cache: a release build never restores one another branch could have written.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version-file: .nvmrc
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y $LINUX_DEPS
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable branch, 2026-09-27
         with:
           toolchain: stable
-          components: rustfmt, clippy
       - if: runner.os == 'macOS'
         run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
-      - run: npm ci
-      # The release is built only from a commit that passes the full gate.
-      - run: npm run check:ci
-      - run: npx tauri build --ci ${{ matrix.args }} -- --locked
-
-      # The build keeps the plain name; the version goes on here, once, for
-      # both paths. publish takes the sums after this, so SHA256SUMS.txt
-      # names each file exactly as it is downloaded.
+      - uses: taiki-e/install-action@f7e5d7c961414b23f5b25b2da9294395d08513ad # v2.87.26
+        with:
+          tool: tauri-cli
+      - working-directory: app
+        run: cargo tauri build --ci ${{ matrix.args }} -- --locked
       - name: Name the files for the version
         shell: bash
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          NAME: ${{ matrix.name }}
         run: |
-          # Not dist/: Vite builds the page there, and its files would be uploaded and released too.
-          mkdir -p release
-          case "${{ matrix.name }}" in
+          mkdir release
+          case "$NAME" in
             windows) cp target/release/saltcellar.exe "release/Saltcellar-$VERSION.exe" ;;
             macos) cp target/universal-apple-darwin/release/bundle/dmg/*.dmg "release/Saltcellar-$VERSION-macos-universal.dmg" ;;
             linux)
               cp target/release/bundle/appimage/*.AppImage "release/Saltcellar-$VERSION-linux-x86_64.AppImage"
-              cp target/release/bundle/deb/*.deb "release/Saltcellar-$VERSION-linux-amd64.deb"
-              ;;
+              cp target/release/bundle/deb/*.deb "release/Saltcellar-$VERSION-linux-amd64.deb" ;;
           esac
-          ls -l release
-
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist-${{ matrix.name }}
-          path: release/*
           if-no-files-found: error
-          retention-days: 1
+          path: release/*
 
   publish:
     needs: [version, build]
     runs-on: ubuntu-latest
     permissions:
-      contents: write # create the GitHub Release
-      id-token: write # sign the build attestation
+      contents: write
+      id-token: write
       attestations: write
-    env:
-      VERSION: ${{ needs.version.outputs.version }}
     steps:
-      # Only for CHANGELOG.md; nothing from the repo is built or run here.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -150,72 +112,44 @@ jobs:
           pattern: dist-*
           merge-multiple: true
           path: release
-
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable branch, 2026-09-27
+        with:
+          toolchain: stable
+      - run: cargo build --release --locked -p saltcellar-sign
       - name: Sum the files
-        shell: bash
-        run: cd release && sha256sum Saltcellar-* > SHA256SUMS.txt && cat SHA256SUMS.txt
-
-      # A tagged run takes that version's section of CHANGELOG.md. A hand-run
-      # draft takes Unreleased, since it is a build of work in progress; when
-      # that is empty, as it is between the version bump and the tag, it takes
-      # the section of the version in tauri.conf.json.
-      - name: Release notes from CHANGELOG.md
-        shell: pwsh
+        working-directory: release
+        run: sha256sum -- * > SHA256SUMS.txt && cat SHA256SUMS.txt
+      - name: Sign SHA256SUMS.txt (Ed25519 + ML-DSA-65)
+        env:
+          SALTCELLAR_SIGNING_KEY: ${{ secrets.SALTCELLAR_SIGNING_KEY }}
         run: |
-          $text = Get-Content CHANGELOG.md -Raw
-          function Notes([string] $section) {
-            $match = [regex]::Match($text, "(?ms)^## \[$([regex]::Escape($section))\][^\n]*\n(.*?)(?=^## \[|^\[[^\]]+\]: |\z)")
-            $match.Groups[1].Value.Trim()
-          }
-          $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
-          if ("${{ github.event_name }}" -eq "push") {
-            $section = "${{ github.ref_name }}".TrimStart('v')
-            $notes = Notes $section
-          } else {
-            $section = "Unreleased"
-            $notes = Notes $section
-            if (-not $notes) { $section = $version; $notes = Notes $section }
-          }
-          if (-not $notes) { throw "CHANGELOG.md has no notes for $section" }
-          $notes | Set-Content -Encoding utf8 notes.md
-
-      # Provenance per SLSA v1.1 (CI-SPEC CI-19). Verify with:
-      #   gh attestation verify Saltcellar-<version>.exe --repo akshit-bansal11/saltcellar
-      # Tagged releases only: an attestation of a public repository is written
-      # to Sigstore's public transparency log, which would announce a draft.
+          # Fail closed: an unsigned release is never made.
+          if [ -z "$SALTCELLAR_SIGNING_KEY" ]; then
+            echo "The SALTCELLAR_SIGNING_KEY secret is not set; see docs/RELEASING.md" >&2; exit 1
+          fi
+          if [ ! -s crates/saltcellar-core/release-key.pub ]; then
+            echo "crates/saltcellar-core/release-key.pub is empty; the app could not check this release" >&2; exit 1
+          fi
+          target/release/saltcellar-sign sign release/SHA256SUMS.txt
+          # The key built into the app must verify what was just signed.
+          target/release/saltcellar-sign verify crates/saltcellar-core/release-key.pub \
+            release/SHA256SUMS.txt release/SHA256SUMS.txt.sig
       - name: Attest where the files were built
-        if: github.event_name == 'push'
+        if: github.ref_type == 'tag'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: release/Saltcellar-*
-
-      - name: Publish the release
-        if: github.event_name == 'push'
-        shell: pwsh
+          subject-path: release/*
+      - name: Draft the release (never published here)
+        if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: >
-          gh release create "$env:GITHUB_REF_NAME" release/*
-          --repo "$env:GITHUB_REPOSITORY" --title "Saltcellar $env:GITHUB_REF_NAME" --notes-file notes.md --verify-tag
-
-      # --draft is what keeps this private, and the run number keeps two test
-      # builds from colliding on a name: deleting a release is an owner action,
-      # so a job must never need one deleted to succeed. --target pins the
-      # draft to this commit; its tag is only cut if it is ever published.
-      - name: Attach the draft build
-        if: github.event_name == 'workflow_dispatch'
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-          NAME: ${{ inputs.label }}-${{ github.run_number }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.version.outputs.version }}
         run: |
-          gh release create "$env:NAME" release/* --repo "$env:GITHUB_REPOSITORY" --title "Saltcellar $env:NAME" --notes-file notes.md --draft --target "$env:GITHUB_SHA"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          @(
-            "Draft build **$env:NAME**, visible only to accounts with push access to this repo."
-            ""
-            "Download the files with SHA256SUMS.txt:"
-            '```'
-            "gh release download $env:NAME --repo $env:GITHUB_REPOSITORY --dir ."
-            '```'
-          ) | Add-Content $env:GITHUB_STEP_SUMMARY
+          awk -v v="$VERSION" '$0 ~ "^## \\[" v "\\]" {on=1; next} /^## \[/ {on=0} on' CHANGELOG.md > notes.md
+          gh release create "$TAG" release/* --draft --title "Saltcellar $VERSION" --notes-file notes.md
+      - if: github.ref_type != 'tag'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-dry-run
+          path: release/*

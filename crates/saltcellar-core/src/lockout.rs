@@ -2,7 +2,7 @@
 //! every process that opens that vault shares one count.
 //!
 //! This stops a person or script hammering the prompt. It is not the real
-//! defence against a stolen file: anyone holding `vault.lokey` can skip this
+//! defence against a stolen file: anyone holding `vault.saltcellar` can skip this
 //! entirely, which is why the key derivation is deliberately expensive.
 
 use std::{
@@ -15,7 +15,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Error, Result};
 
-pub(crate) const FILE: &str = "lockout.json";
+/// Named after the vault so it never collides with a 1.x `lockout.json` in the same folder.
+pub(crate) const FILE: &str = "vault.saltcellar.lockout";
 const MAX_FAILS: u32 = 10;
 const LOCKOUT: Duration = Duration::from_secs(15 * 60);
 const BACKOFF_CAP_SECS: u64 = 30;

@@ -1,25 +1,31 @@
-# Vaults and anything that could hold a secret. Listed first on purpose:
-# this repo is a credential store, and a committed vault cannot be un-published.
+# Vaults, backups, keys and anything that could hold a secret. Listed first on
+# purpose: this repo builds a credential store, and a committed vault or
+# signing key cannot be un-published.
+*.saltcellar
+*.saltcellar.bak
+*.saltcellar.lock
+*.saltcellar.lockout
 *.lokey
 *.lokey.bak
 *.lokey.lock
-*.sv
-*.sv.bak
-session.bin
 lockout.json
+release-key.secret
+*.secret
 .env
 .env.*
-!.env.example
 
 # Rust
 /target/
-
-# Frontend
-node_modules/
-/dist/
+/fuzz/target/
+/fuzz/corpus/
+/fuzz/artifacts/
+/fuzz/Cargo.lock
 
 # Tauri generated schemas
-/src-tauri/gen/
+/app/gen/
+
+# Site (Next.js, its own toolchain)
+node_modules/
 
 # OS / editor
 .DS_Store
