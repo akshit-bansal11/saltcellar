@@ -162,8 +162,10 @@ export function openGenerator(onUse) {
   if (onUse) {
     const use = h("button", { type: "button", class: "btn btn-primary" }, "Use as new value");
     use.addEventListener("click", () => {
-      onUse(current.value);
+      const value = current.value;
       m.close();
+      // After the close handler has returned focus to the opener, so the value field keeps it.
+      void m.closed.then(() => onUse(value));
     });
     actions.append(use);
   }

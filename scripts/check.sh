@@ -10,7 +10,7 @@ BIOME="@biomejs/biome@2.6.10"
 TYPESCRIPT="typescript@7.0.2"
 
 cargo fmt --all --check
-npx --yes "$BIOME" ci ui
+npx --yes "$BIOME" ci ui e2e
 cargo clippy --workspace --all-targets --locked -- -D warnings
 npx --yes -p "$TYPESCRIPT" tsc -p ui/tsconfig.json
 cargo test --workspace --locked

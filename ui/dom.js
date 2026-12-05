@@ -114,7 +114,7 @@ export function button(spec) {
     {
       type: "button",
       class: `btn${spec.kind ? ` btn-${spec.kind}` : ""}`,
-      "aria-label": spec.name,
+      "aria-label": spec.name ?? spec.label,
       "data-act": spec.act,
     },
     spec.icon ? icon(spec.icon) : null,

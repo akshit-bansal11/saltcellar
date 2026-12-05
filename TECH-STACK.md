@@ -7,7 +7,7 @@
 | Thing | Version | Why |
 | --- | --- | --- |
 | Rust | stable; `rust-version = 1.92` | Tauri 2.13's MSRV is 1.92 |
-| Node.js | not used by the app | the page has no build step; CI uses the runner's Node only to run Biome and TypeScript via `npx` |
+| Node.js | 26 (Active LTS), CI only | the page has no build step; CI runs Biome and TypeScript through `npx` and the browser journeys in `e2e/` |
 | Target OS | Windows 10/11 x64 (WebView2); macOS universal (dmg); Linux x86_64 (AppImage, deb; WebKitGTK 4.1) | macOS/Linux unverified on hardware (`OPEN_ITEMS.md`) |
 
 ## Core
@@ -30,6 +30,7 @@ Every crate, its licence, audit status and rejected alternatives: `docs/DESIGN.m
 | Dialogs (macOS, Linux) | rfd | 0.18.0 |
 | Page | plain HTML, CSS, ES modules + JSDoc | no packages |
 | Tests | cargo test, proptest 1.12.0, tempfile 3.27.0 | |
+| Browser journeys (CI only) | @playwright/test, @axe-core/playwright, against `e2e/fake-tauri.js` | 1.65.2, 4.14.1 |
 | Benchmarks | criterion | 0.8.2 |
 | Fuzzing | cargo-fuzz, libfuzzer-sys | 0.4.13 |
 | Format / lint | rustfmt, clippy `-D warnings`, Biome 2.6.10 (JS + CSS) | |

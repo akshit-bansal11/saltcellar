@@ -97,6 +97,32 @@ jobs:
           name: fuzz-crashes
           path: fuzz/artifacts
 
+  e2e:
+    name: page journeys (chromium, webkit)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: e2e/package-lock.json
+      - working-directory: e2e
+        run: npm ci
+      - working-directory: e2e
+        run: npm audit --audit-level=high
+      - working-directory: e2e
+        run: npx playwright install --with-deps chromium webkit
+      - working-directory: e2e
+        run: npx playwright test
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-traces
+          path: e2e/test-results
+
   bench:
     name: benchmarks (unlock, save)
     needs: gate

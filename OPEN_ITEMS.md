@@ -5,7 +5,7 @@ Deferred, accepted or unprovisioned work. An entry is **deleted** when done, nev
 | Item | Why it is open | What closing it means | Opened |
 | --- | --- | --- | --- |
 | Release key pair not made | The secret must be made and held by the maintainer; `crates/saltcellar-core/release-key.pub` is empty, so builds say "no release key" and `release.yml` refuses to run | Follow `docs/RELEASING.md` "One-time" steps; commit the public key | 2026-12-05 |
-| No window has run on a real desktop | CI builds and tests the engine; nothing drives the page | A manual pass of every screen in the CI build on Windows: create (with and without recovery), unlock, recover, add/edit/delete, generator, export, restore, import a 1.x backup, check a download, idle lock | 2026-12-05 |
+| No window has run on a real desktop | CI drives the page in Chromium and WebKit against `e2e/fake-tauri.js`; nothing drives the real app with its Rust side | A manual pass of every screen in the CI build on Windows: create (with and without recovery), unlock, recover, add/edit/delete, generator, export, restore, import a 1.x backup, check a download, idle lock | 2026-12-05 |
 | macOS and Linux builds never run on real hardware | CI only | A person runs the dmg, AppImage and deb | 2026-12-05 |
 | Not code-signed or notarized | Authenticode and Apple Developer Program cost money yearly | Sign in `release.yml`; the maintainer decides | 2026-12-05 |
 | No pre-commit hook (CI-SPEC CI-10) | The maintainer's machine runs no toolchain; a hook would have nothing to run | Add one if contributors with toolchains appear | 2026-12-05 |

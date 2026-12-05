@@ -21,18 +21,24 @@ jobs:
           components: rustfmt
       # An existing lock only gains what Cargo.toml added; nothing else moves.
       - run: if [ -f Cargo.lock ]; then cargo update --workspace; else cargo generate-lockfile; fi
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+      # The e2e lockfile: resolved here, installed with npm ci in CI.
+      - working-directory: e2e
+        run: npm install --package-lock-only --ignore-scripts
       - run: cargo fmt --all
       # Biome: formatting and safe fixes only (never --unsafe).
-      - run: npx --yes @biomejs/biome@2.6.10 check --write ui
+      - run: npx --yes @biomejs/biome@2.6.10 check --write ui e2e
       - name: Commit if anything changed
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -u
-          git add Cargo.lock
+          git add Cargo.lock e2e/package-lock.json
           if git diff --cached --quiet; then
             echo "nothing to commit"
           else
-            git commit -m "style: cargo fmt, biome fixes, regenerate Cargo.lock"
+            git commit -m "style: cargo fmt, biome fixes, regenerate lockfiles"
             git push
           fi

@@ -849,7 +849,7 @@ export function renderVault() {
     h(
       "div",
       { class: "vault" },
-      h("aside", { class: "sidebar" }, brand, nav, newProject),
+      h("div", { class: "sidebar" }, brand, nav, newProject),
       h(
         "div",
         { class: "content" },

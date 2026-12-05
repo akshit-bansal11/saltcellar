@@ -24,6 +24,10 @@ release-key.secret
 # Tauri generated schemas
 /app/gen/
 
+# Browser journeys
+/e2e/test-results/
+/e2e/playwright-report/
+
 # Site (Next.js, its own toolchain)
 node_modules/
 

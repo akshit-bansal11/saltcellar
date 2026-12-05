@@ -180,12 +180,15 @@ project's own README says.
 | criterion | 0.8.2 | Apache-2.0 OR MIT | dev only | benchmarks | divan |
 | tempfile | 3.27.0 | MIT OR Apache-2.0 | dev only | test folders | — |
 | libfuzzer-sys | 0.4.13 | (MIT OR Apache-2.0) AND NCSA | fuzz only | fuzzing | afl |
+| @playwright/test (npm, CI only) | 1.65.2 | Apache-2.0 | — | browser journeys over `ui/` with a fake Rust side | a WebDriver run of the real app through tauri-driver (deferred: OPEN_ITEMS) |
+| @axe-core/playwright (npm, CI only) | 4.14.1 | MPL-2.0 | — | accessibility scan floor in the journeys | — |
 
 FIPS 204 status: published final 13 August 2024 (https://csrc.nist.gov/pubs/fips/204/final).
 X-Wing (for any future key exchange) is an IETF CFRG Internet-Draft, not yet an RFC.
 
 The page uses **no npm packages**. Biome 2.6.10 and TypeScript 7.0.2 run in CI
-through `npx` at exact versions, as linters only; nothing from npm ships.
+through `npx` at exact versions, as linters only; Playwright and axe run the
+journeys in `e2e/` from their own lockfile. Nothing from npm ships.
 
 ## 11. Pre-mortem: the five likeliest ways this ships broken
 
