@@ -32,7 +32,7 @@ test("after locking, no revealed, edited or typed secret is left in the page", a
   const form = page.getByRole("form", { name: "Add a key" });
   await form.getByLabel("Value", { exact: true }).fill("typed-but-unsaved");
   await page.getByRole("button", { name: "Edit DB_PASSWORD" }).click();
-  await expect(page.getByLabel("New value for DB_PASSWORD")).toHaveValue("hunter2-db-pass");
+  await expect(page.getByLabel("New value for DB_PASSWORD")).toHaveValue("fake-db-value-0001");
   await page.getByRole("button", { name: "Show value of API_TOKEN" }).click();
   await expect(page.getByText(SECRET)).toBeVisible();
 
@@ -44,7 +44,7 @@ test("after locking, no revealed, edited or typed secret is left in the page", a
     html: document.documentElement.outerHTML,
     inputs: [...document.querySelectorAll("input")].map((input) => input.value),
   }));
-  for (const secret of [SECRET, "hunter2-db-pass", "typed-but-unsaved"]) {
+  for (const secret of [SECRET, "fake-db-value-0001", "typed-but-unsaved"]) {
     expect(left.html).not.toContain(secret);
     expect(left.inputs).not.toContain(secret);
   }

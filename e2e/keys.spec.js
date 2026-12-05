@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { addKey, openVault } from "./harness.js";
 
-const SECRET = "sk_live_abc123";
+const SECRET = "fake-token-value-0002";
 
 /** @param {import("@playwright/test").Page} page */
 async function vaultWithStripeKey(page) {
@@ -33,7 +33,7 @@ test("adding a name that exists asks before replacing it", async ({ page }) => {
   await vaultWithStripeKey(page);
   const form = page.getByRole("form", { name: "Add a key" });
   await form.getByLabel("Key name", { exact: true }).fill("STRIPE_KEY");
-  await form.getByLabel("Value", { exact: true }).fill("sk_live_replaced");
+  await form.getByLabel("Value", { exact: true }).fill("fake-value-replaced");
   await form.getByRole("button", { name: "Add key" }).click();
 
   const dialog = page.getByRole("dialog", { name: "Replace STRIPE_KEY?" });
@@ -42,7 +42,7 @@ test("adding a name that exists asks before replacing it", async ({ page }) => {
   await expect(dialog).toBeHidden();
   await expect(page.getByText("Replaced STRIPE_KEY.")).toBeVisible();
   const saved = await page.evaluate(() => [...window.__fake.rows.values()].map((r) => r.value));
-  expect(saved).toEqual(["sk_live_replaced"]);
+  expect(saved).toEqual(["fake-value-replaced"]);
 });
 
 test("reveal shows the value, and its control hides it again", async ({ page }) => {
@@ -87,13 +87,13 @@ test("edit replaces the value", async ({ page }) => {
   const input = page.getByLabel("New value for STRIPE_KEY");
   await expect(input).toBeFocused();
   await expect(input).toHaveValue(SECRET);
-  await input.fill("sk_live_changed");
+  await input.fill("fake-value-changed");
   await page.getByRole("button", { name: "Save", exact: true }).click();
 
   await expect(page.getByText("Saved STRIPE_KEY.")).toBeVisible();
   await expect(input).toHaveCount(0);
   await page.getByRole("button", { name: "Show value of STRIPE_KEY" }).click();
-  await expect(page.getByText("sk_live_changed")).toBeVisible();
+  await expect(page.getByText("fake-value-changed")).toBeVisible();
 });
 
 test("an empty edit is refused and cancel keeps the old value", async ({ page }) => {

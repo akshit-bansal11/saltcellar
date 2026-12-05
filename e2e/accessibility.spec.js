@@ -4,6 +4,8 @@ import { openPage, openVault } from "./harness.js";
 
 /** @param {import("@playwright/test").Page} page */
 async function expectNoViolations(page) {
+  // Scan the settled screen: dialogs fade in from opacity 0, and mid-fade colours are not real.
+  await page.evaluate(() => Promise.all(document.getAnimations().map((a) => a.finished)));
   const { violations } = await new AxeBuilder({ page }).analyze();
   expect(violations).toEqual([]);
 }

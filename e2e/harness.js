@@ -11,7 +11,7 @@ export const RECOVERY = "ABCD-EFGH-JKMN-PQRS-TVWX-YZ01-2345-6789-ABCD-EFGH-JKMN-
 /** Rows are [project, key, value]. In the table, API_TOKEN sorts before DB_PASSWORD. */
 export const ROWS = [
   ["default", "API_TOKEN", "alpha-secret-1"],
-  ["default", "DB_PASSWORD", "hunter2-db-pass"],
+  ["default", "DB_PASSWORD", "fake-db-value-0001"],
   ["Work", "SLACK_WEBHOOK", "slack-hook-3"],
 ];
 
