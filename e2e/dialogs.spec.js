@@ -1,11 +1,11 @@
 import { expect, test } from "@playwright/test";
-import { openVault } from "./harness.js";
+import { openAddForm, openVault, rowAction } from "./harness.js";
 
 // Each case: the control that opens the dialog, the dialog, and where focus must land inside.
 const CASES = [
   {
     name: "generator",
-    trigger: (page) => page.getByRole("button", { name: "Generator", exact: true }),
+    trigger: (page) => page.getByRole("button", { name: "Password generator", exact: true }),
     title: "Password generator",
     first: (dialog) => dialog.getByRole("button", { name: "Regenerate" }),
   },
@@ -23,7 +23,8 @@ const CASES = [
   },
   {
     name: "delete a key",
-    trigger: (page) => page.getByRole("button", { name: "Delete API_TOKEN" }),
+    // The item in the row's menu.
+    trigger: (page) => rowAction(page, "API_TOKEN", "Delete"),
     title: "Delete API_TOKEN?",
     first: (dialog) => dialog.getByRole("button", { name: "Cancel" }),
     // A cancelled delete puts focus on the key's row, which is where the person was.
@@ -31,10 +32,10 @@ const CASES = [
   },
 ];
 
-for (const { name, trigger, title, first, returns = trigger } of CASES) {
+for (const { name, trigger, title, first, returns } of CASES) {
   test(`${name}: focus moves in on open and back to the trigger on Escape`, async ({ page }) => {
     await openVault(page);
-    const opener = trigger(page);
+    const opener = await trigger(page);
     await opener.focus();
     await page.keyboard.press("Enter");
 
@@ -44,7 +45,7 @@ for (const { name, trigger, title, first, returns = trigger } of CASES) {
 
     await page.keyboard.press("Escape");
     await expect(dialog).toBeHidden();
-    await expect(returns(page)).toBeFocused();
+    await expect(returns ? returns(page) : opener).toBeFocused();
   });
 }
 
@@ -63,13 +64,13 @@ test("a dialog opened by a shortcut returns focus to where it was", async ({ pag
 
 test("Use as new value fills and focuses the value field", async ({ page }) => {
   await openVault(page);
-  await page.getByRole("button", { name: "Generate a password" }).click();
+  const form = await openAddForm(page);
+  await form.getByRole("button", { name: "Generate a password" }).click();
   const dialog = page.getByRole("dialog", { name: "Password generator" });
-  await expect(dialog.getByText(/^Strength: \d+ bits/)).toBeVisible();
+  await expect(dialog.getByText(/ · \d+ bits$/)).toBeVisible();
   await dialog.getByRole("button", { name: "Use as new value" }).click();
 
   await expect(dialog).toBeHidden();
-  const form = page.getByRole("form", { name: "Add a key" });
   await expect(form.getByLabel("Value", { exact: true })).toHaveValue(/^Xk7#/);
   // The value field keeps focus; closing the dialog must not hand it back to the trigger.
   await expect(form.getByLabel("Value", { exact: true })).toBeFocused();

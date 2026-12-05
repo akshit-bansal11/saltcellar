@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { addKey, openVault } from "./harness.js";
+import { addKey, openAddForm, openVault, rowAction } from "./harness.js";
 
 const SECRET = "fake-token-value-0002";
 
@@ -21,7 +21,7 @@ test("add a key: the value is saved and stays hidden", async ({ page }) => {
 
 test("adding without a name or a value says what is missing", async ({ page }) => {
   await openVault(page, { rows: [] });
-  const form = page.getByRole("form", { name: "Add a key" });
+  const form = await openAddForm(page);
   await form.getByRole("button", { name: "Add key" }).click();
   await expect(form.getByText("Enter a key name.")).toBeVisible();
   await form.getByLabel("Key name", { exact: true }).fill("NO_VALUE");
@@ -31,7 +31,7 @@ test("adding without a name or a value says what is missing", async ({ page }) =
 
 test("adding a name that exists asks before replacing it", async ({ page }) => {
   await vaultWithStripeKey(page);
-  const form = page.getByRole("form", { name: "Add a key" });
+  const form = await openAddForm(page);
   await form.getByLabel("Key name", { exact: true }).fill("STRIPE_KEY");
   await form.getByLabel("Value", { exact: true }).fill("fake-value-replaced");
   await form.getByRole("button", { name: "Add key" }).click();
@@ -59,7 +59,7 @@ test("reveal shows the value, and its control hides it again", async ({ page }) 
 
 test("the new-value field has its own show and hide control", async ({ page }) => {
   await openVault(page, { rows: [] });
-  const form = page.getByRole("form", { name: "Add a key" });
+  const form = await openAddForm(page);
   const value = form.getByLabel("Value", { exact: true });
   await value.fill("typed-by-hand");
   await expect(value).toHaveAttribute("type", "password");
@@ -82,7 +82,7 @@ test("copy puts the value on the clipboard", async ({ page }) => {
 
 test("edit replaces the value", async ({ page }) => {
   await vaultWithStripeKey(page);
-  await page.getByRole("button", { name: "Edit STRIPE_KEY" }).click();
+  await (await rowAction(page, "STRIPE_KEY", "Edit")).click();
 
   const input = page.getByLabel("New value for STRIPE_KEY");
   await expect(input).toBeFocused();
@@ -98,7 +98,7 @@ test("edit replaces the value", async ({ page }) => {
 
 test("an empty edit is refused and cancel keeps the old value", async ({ page }) => {
   await vaultWithStripeKey(page);
-  await page.getByRole("button", { name: "Edit STRIPE_KEY" }).click();
+  await (await rowAction(page, "STRIPE_KEY", "Edit")).click();
   await page.getByLabel("New value for STRIPE_KEY").fill("");
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect(page.getByText("Enter a value for STRIPE_KEY, or cancel")).toBeVisible();
@@ -113,13 +113,13 @@ test("delete asks first; cancel keeps the key, confirm removes it", async ({ pag
   await vaultWithStripeKey(page);
   const dialog = page.getByRole("dialog", { name: "Delete STRIPE_KEY?" });
 
-  await page.getByRole("button", { name: "Delete STRIPE_KEY" }).click();
+  await (await rowAction(page, "STRIPE_KEY", "Delete")).click();
   await expect(dialog).toBeVisible();
   await dialog.getByRole("button", { name: "Cancel" }).click();
   await expect(dialog).toBeHidden();
   await expect(page.getByRole("row", { name: /STRIPE_KEY/ })).toBeVisible();
 
-  await page.getByRole("button", { name: "Delete STRIPE_KEY" }).click();
+  await (await rowAction(page, "STRIPE_KEY", "Delete")).click();
   await dialog.getByRole("button", { name: "Delete STRIPE_KEY" }).click();
   await expect(dialog).toBeHidden();
   await expect(page.getByRole("row", { name: /STRIPE_KEY/ })).toHaveCount(0);

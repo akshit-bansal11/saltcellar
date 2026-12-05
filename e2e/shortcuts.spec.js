@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { openVault } from "./harness.js";
+import { openVault, rowAction } from "./harness.js";
 
 const DIALOG_SHORTCUTS = [
   ["Control+g", "Password generator"],
@@ -55,8 +55,10 @@ test("a slash goes to search when no field has focus", async ({ page }) => {
 
 test("typing a slash in a field does not jump to search", async ({ page }) => {
   await openVault(page);
-  const name = page.getByLabel("Key name", { exact: true });
-  await name.focus();
+  // The row's edit field sits on the sheet, where the slash shortcut is live.
+  await (await rowAction(page, "API_TOKEN", "Edit")).click();
+  const name = page.getByLabel("New value for API_TOKEN");
+  await name.fill("");
   await page.keyboard.type("a/b");
   await expect(name).toHaveValue("a/b");
   await expect(name).toBeFocused();

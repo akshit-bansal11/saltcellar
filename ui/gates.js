@@ -2,11 +2,10 @@
 
 import * as api from "./api.js";
 import { askDialog } from "./dialogs.js";
-import { alertLine, field, h, icon, run } from "./dom.js";
+import { alertLine, brand, field, h, run } from "./dom.js";
 import { byId, hooks, say, sayError, state } from "./state.js";
 
-const FOOTNOTE =
-  "Encrypted on this computer with XChaCha20-Poly1305 and Argon2id. Nothing leaves it.";
+/** @typedef {import("./dom.js").Child} Child */
 
 /** @type {number | undefined} */
 let countdownTimer;
@@ -16,35 +15,55 @@ function stopCountdown() {
 }
 
 /**
- * Puts a gate card on screen and moves focus to its heading.
- * @param {string} title
- * @param {...import("./dom.js").Child} content
+ * @param {string} term
+ * @param {...Child} details
  */
-function gate(title, ...content) {
+function fact(term, ...details) {
+  return h("div", {}, h("dt", {}, term), h("dd", {}, ...details));
+}
+
+/** @returns {HTMLElement} what protects the vault, and where it is */
+function facts() {
+  const path = state.status?.vaultPath;
+  return h(
+    "dl",
+    { class: "gate-facts" },
+    fact("Encryption", "XChaCha20-Poly1305"),
+    fact("Key derivation", "Argon2id, 128 MiB"),
+    fact("Stored", "This computer only", path ? h("span", { class: "path" }, path) : null),
+  );
+}
+
+/**
+ * Puts a gate screen on screen and moves focus to its heading.
+ * @param {string} title
+ * @param {string} lede one sentence under the heading
+ * @param {...Child} content
+ */
+function gate(title, lede, ...content) {
   stopCountdown();
   const heading = h("h1", { tabindex: "-1" }, title);
   byId("main").replaceChildren(
     h(
       "div",
       { class: "gate" },
+      h("div", { class: "gate-brand" }, brand()),
       h(
         "div",
-        { class: "gate-card" },
-        h(
-          "div",
-          { class: "brand brand-large" },
-          h("span", { class: "brand-mark" }, icon("shield")),
-          h("span", { class: "brand-name" }, "Saltcellar"),
-        ),
-        heading,
-        ...content,
+        { class: "gate-main" },
+        h("div", { class: "gate-form" }, heading, h("p", { class: "lede" }, lede), ...content),
       ),
-      h("p", { class: "gate-foot" }, FOOTNOTE),
+      facts(),
     ),
   );
   document.title = `${title} – Saltcellar`;
   heading.focus();
   return heading;
+}
+
+/** @param {...HTMLButtonElement} buttons text buttons under a form */
+function links(...buttons) {
+  return h("div", { class: "form-links" }, ...buttons);
 }
 
 /**
@@ -72,9 +91,14 @@ function startCountdown(line, seconds) {
 /** @param {string} message */
 export function renderProblem(message) {
   state.screen = "problem";
-  const retry = h("button", { type: "button", class: "btn btn-primary" }, "Try again");
+  const retry = h("button", { type: "button", class: "btn btn-primary btn-wide" }, "Try again");
   retry.addEventListener("click", () => void hooks.route());
-  gate("Saltcellar cannot open its data", h("p", { role: "alert" }, message), retry);
+  gate(
+    "Saltcellar cannot open its data",
+    "The message below says what stopped it.",
+    h("p", { class: "notice notice-negative", role: "alert" }, message),
+    h("div", { class: "form-actions" }, retry),
+  );
 }
 
 // ---- Unlock -------------------------------------------------------------------------------
@@ -114,7 +138,7 @@ export function renderUnlock() {
     error,
     wait,
     h("div", { class: "form-actions" }, submit),
-    h("p", { class: "form-aside" }, forgot),
+    links(forgot),
   );
   form.addEventListener("submit", (event) => {
     event.preventDefault();
@@ -142,7 +166,7 @@ export function renderUnlock() {
     );
   });
 
-  gate("Unlock your vault", notice, form);
+  gate("Unlock your vault", "Enter the master password to open the vault.", notice, form);
   master.input.focus();
   if ((state.status?.lockoutSecs ?? 0) > 0) startCountdown(wait, state.status?.lockoutSecs ?? 0);
 }
@@ -180,17 +204,12 @@ function renderRecover() {
   const form = h(
     "form",
     { novalidate: true },
-    h(
-      "p",
-      {},
-      "The recovery key opens the vault and sets a new master password. You then get a new recovery key.",
-    ),
     recoveryKey.el,
     fresh.el,
     again.el,
     error,
     h("div", { class: "form-actions" }, submit),
-    h("p", { class: "form-aside" }, back),
+    links(back),
   );
   form.addEventListener("submit", (event) => {
     event.preventDefault();
@@ -231,7 +250,11 @@ function renderRecover() {
     );
   });
 
-  gate("Use your recovery key", form);
+  gate(
+    "Use your recovery key",
+    "The recovery key opens the vault and sets a new master password. You then get a new recovery key.",
+    form,
+  );
   recoveryKey.input.focus();
 }
 
@@ -321,7 +344,9 @@ async function legacyStartFlow() {
       `Imported: added ${report.added}, replaced ${report.replaced}, kept ${report.kept}, skipped ${report.skipped}.`,
     );
   } else {
-    sayError("The vault was created, but the import did not finish. Try again in Settings → Import.");
+    sayError(
+      "The vault was created, but the import did not finish. Try again in Settings → Import.",
+    );
   }
 }
 
@@ -392,11 +417,6 @@ export function renderSetup() {
   const form = h(
     "form",
     { novalidate: true },
-    h(
-      "p",
-      {},
-      "The master password encrypts everything in Saltcellar. Choose one you can remember: it is never stored, so it cannot be reset.",
-    ),
     legacy,
     master.el,
     again.el,
@@ -409,8 +429,7 @@ export function renderSetup() {
     ),
     error,
     h("div", { class: "form-actions" }, submit),
-    h("p", { class: "form-aside" }, restore),
-    h("p", { class: "form-aside" }, fromLegacy),
+    links(restore, fromLegacy),
   );
   form.addEventListener("submit", (event) => {
     event.preventDefault();
@@ -451,6 +470,10 @@ export function renderSetup() {
     );
   });
 
-  gate("Create your vault", form);
+  gate(
+    "Create your vault",
+    "The master password encrypts everything in Saltcellar. Choose one you can remember: it is never stored, so it cannot be reset.",
+    form,
+  );
   master.input.focus();
 }

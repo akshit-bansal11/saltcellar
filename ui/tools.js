@@ -3,7 +3,7 @@
 
 import * as api from "./api.js";
 import { askDialog, modal, showRecoveryKey } from "./dialogs.js";
-import { alertLine, button, h, uid } from "./dom.js";
+import { alertLine, button, h, iconButton, uid } from "./dom.js";
 import { copyText, hooks, MOD, projectNames, say, sayError, state } from "./state.js";
 
 /**
@@ -21,10 +21,10 @@ function keyLabel(key) {
 }
 
 /**
- * @param {string[]} keys
+ * @param {string[]} keys "Mod" stands for Ctrl or Cmd
  * @returns {HTMLElement}
  */
-function keyChips(keys) {
+export function keyChips(keys) {
   return h("span", { class: "chips" }, ...keys.map((key) => h("kbd", {}, keyLabel(key))));
 }
 
@@ -40,10 +40,10 @@ function paragraph(text) {
  * @returns {string}
  */
 function strengthOf(bits) {
-  if (bits < 50) return "weak";
-  if (bits < 80) return "fair";
-  if (bits < 112) return "strong";
-  return "very strong";
+  if (bits < 50) return "Weak";
+  if (bits < 80) return "Fair";
+  if (bits < 112) return "Strong";
+  return "Very strong";
 }
 
 /**
@@ -64,17 +64,11 @@ export function openGenerator(onUse) {
   let sequence = 0;
   const current = { value: "" };
 
-  const range = h("input", { type: "range", min: "8", max: "128", value: "20" });
-  const number = h("input", {
-    type: "number",
-    min: "8",
-    max: "128",
-    value: "20",
-    inputmode: "numeric",
-  });
+  const rangeId = uid("length");
+  const range = h("input", { type: "range", id: rangeId, min: "8", max: "128", value: "20" });
+  const shownLength = h("output", { for: rangeId, class: "gen-length-value" }, "20");
   const output = h("output", { class: "gen-value" });
   const strength = h("p", { class: "gen-strength" });
-  const meter = h("meter", { min: "0", max: "160", "aria-hidden": "true" });
   const error = alertLine();
 
   const setDefs = /** @type {const} */ ([
@@ -108,35 +102,16 @@ export function openGenerator(onUse) {
       if (mine !== sequence || !m.dialog.isConnected) return;
       current.value = generated.value;
       output.textContent = generated.value;
-      meter.value = generated.bits;
-      strength.textContent = `Strength: ${generated.bits} bits, ${strengthOf(generated.bits)}.`;
+      strength.textContent = `${strengthOf(generated.bits)} · ${generated.bits} bits`;
       error.textContent = "";
     } catch (err) {
       error.textContent = api.messageOf(err);
     }
   }
 
-  /** @param {number} next */
-  function setLength(next) {
-    length = clampLength(next);
-    range.value = String(length);
-    number.value = String(length);
-  }
-
   range.addEventListener("input", () => {
-    setLength(Number(range.value));
-    void refresh();
-  });
-  number.addEventListener("input", () => {
-    const typed = Number(number.value);
-    if (Number.isInteger(typed) && typed >= 8 && typed <= 128) {
-      length = typed;
-      range.value = String(typed);
-      void refresh();
-    }
-  });
-  number.addEventListener("change", () => {
-    setLength(Number(number.value) || length);
+    length = clampLength(Number(range.value));
+    shownLength.textContent = String(length);
     void refresh();
   });
   for (const box of Object.values(boxes)) {
@@ -150,15 +125,13 @@ export function openGenerator(onUse) {
     });
   }
 
-  const regenerate = button({ icon: "refresh", label: "Regenerate" });
+  const regenerate = iconButton("refresh", "Regenerate");
   regenerate.addEventListener("click", () => void refresh());
-  const copy = button({ icon: "copy", label: "Copy" });
+  const copy = button({ icon: "copy", label: "Copy", kind: onUse ? "" : "primary" });
   copy.addEventListener("click", () => {
     if (current.value) void copyText(current.value, "the password");
   });
-  const close = h("button", { type: "button", class: "btn" }, "Close");
-  close.addEventListener("click", () => m.close());
-  const actions = h("div", { class: "dialog-actions" }, regenerate, copy);
+  const actions = h("div", { class: "dialog-actions" }, copy);
   if (onUse) {
     const use = h("button", { type: "button", class: "btn btn-primary" }, "Use as new value");
     use.addEventListener("click", () => {
@@ -169,17 +142,17 @@ export function openGenerator(onUse) {
     });
     actions.append(use);
   }
-  actions.append(close);
 
   m.body.append(
-    output,
-    h("div", { class: "gen-meter" }, meter, strength),
+    h("div", { class: "gen-well" }, output, regenerate),
     h(
       "div",
       { class: "gen-length" },
-      h("label", {}, h("span", { class: "field-label" }, "Length slider"), range),
-      h("label", {}, h("span", { class: "field-label" }, "Length (8 to 128)"), number),
+      h("label", { for: rangeId, class: "field-label" }, "Length"),
+      shownLength,
+      range,
     ),
+    strength,
     charset,
     error,
     actions,
@@ -233,11 +206,21 @@ export async function importFlow(purpose) {
 // ---- Settings -----------------------------------------------------------------------------
 
 /**
+ * One settings row: what it is on the left, its controls on the right.
  * @param {string} title
- * @param {...import("./dom.js").Child} children
+ * @param {HTMLElement} about one sentence on what it does
+ * @param {HTMLElement[]} controls
+ * @param {HTMLElement} [result] a line under the row, such as a check's outcome
  */
-function section(title, ...children) {
-  return h("section", { class: "set-section" }, h("h3", {}, title), ...children);
+function section(title, about, controls, result) {
+  const headingId = uid("set");
+  return h(
+    "section",
+    { class: "set-row", "aria-labelledby": headingId },
+    h("div", { class: "set-text" }, h("h3", { id: headingId }, title), about),
+    h("div", { class: "set-actions" }, ...controls),
+    result,
+  );
 }
 
 /**
@@ -375,9 +358,9 @@ async function verifyFlow(resultBox) {
 }
 
 export function openSettings() {
-  const m = modal("Settings", { wide: true });
+  const m = modal("Settings", { size: "settings" });
 
-  const recovery = h("div", { class: "set-actions" });
+  const recovery = h("div", { class: "set-buttons" });
   const recoveryText = h("p", {});
   const paintRecovery = () => {
     const on = Boolean(state.snapshot?.hasRecovery);
@@ -396,48 +379,37 @@ export function openSettings() {
   paintRecovery();
 
   const verifyResult = h("p", { class: "verify-result", role: "status" });
-  const done = h("button", { type: "button", class: "btn btn-primary" }, "Close");
-  done.addEventListener("click", () => m.close());
 
   m.body.append(
-    section(
-      "Master password",
-      paragraph("Change the password that opens the vault."),
-      h("div", { class: "set-actions" }, actionButton("Change master password…", changeMasterFlow)),
-    ),
-    section("Recovery key", recoveryText, recovery),
+    section("Master password", paragraph("Change the password that opens the vault."), [
+      actionButton("Change master password…", changeMasterFlow),
+    ]),
+    section("Recovery key", recoveryText, [recovery]),
     section(
       "Backups",
-      paragraph(
-        "A backup is an encrypted copy of the vault that opens with your master password. Importing a 1.x backup merges its keys into this vault.",
-      ),
-      h(
-        "div",
-        { class: "set-actions" },
-        actionButton("Export backup…", exportFlow),
-        actionButton("Import a Saltcellar 1.x backup…", () => importFlow("legacy")),
-      ),
+      paragraph("An encrypted copy of the vault that opens with your current master password."),
+      [actionButton("Export backup…", exportFlow)],
     ),
+    section("Import", paragraph("Merges the keys of a Saltcellar 1.x backup into this vault."), [
+      actionButton("Import a Saltcellar 1.x backup…", () => importFlow("legacy")),
+    ]),
     section(
-      "Check a downloaded update",
+      "Verify a download",
       paragraph(
-        "Choose the downloaded file. Saltcellar checks it against SHA256SUMS.txt and SHA256SUMS.txt.sig in the same folder, using Ed25519 and ML-DSA-65 signatures and the release key built into this app. Nothing is sent anywhere.",
+        "Checks a downloaded update against SHA256SUMS.txt and its Ed25519 and ML-DSA-65 signatures in the same folder, with the release key built into this app. Nothing is sent anywhere.",
       ),
-      h(
-        "div",
-        { class: "set-actions" },
-        actionButton("Check a downloaded update…", () => verifyFlow(verifyResult)),
-      ),
+      [actionButton("Check a downloaded update…", () => verifyFlow(verifyResult))],
       verifyResult,
     ),
     section(
-      "Delete everything",
-      paragraph("Removes every key from the vault. This cannot be undone."),
-      h("div", { class: "set-actions" }, actionButton("Delete all keys…", truncateFlow, "danger")),
+      "Danger zone",
+      paragraph(
+        "Deletes every key in every project, and the backup copy beside the vault. This cannot be undone.",
+      ),
+      [actionButton("Delete all keys…", truncateFlow, "danger-outline")],
     ),
-    h("div", { class: "dialog-actions" }, done),
   );
-  done.focus();
+  m.closeButton?.focus();
 }
 
 // ---- Shortcut list ------------------------------------------------------------------------
@@ -446,7 +418,7 @@ export function openSettings() {
  * @param {Command[]} commands
  */
 export function openShortcuts(commands) {
-  const m = modal("Keyboard shortcuts", { wide: true });
+  const m = modal("Keyboard shortcuts", { size: "wide" });
   /** @type {Map<string, Command[]>} */
   const groups = new Map();
   for (const command of commands) {
@@ -455,8 +427,6 @@ export function openShortcuts(commands) {
     list.push(command);
     groups.set(command.group, list);
   }
-  const close = h("button", { type: "button", class: "btn btn-primary" }, "Close");
-  close.addEventListener("click", () => m.close());
   const wrap = h("div", { class: "shortcut-groups" });
   for (const [group, list] of groups) {
     const headingId = uid("sg");
@@ -484,8 +454,8 @@ export function openShortcuts(commands) {
       ),
     );
   }
-  m.body.append(wrap, h("div", { class: "dialog-actions" }, close));
-  close.focus();
+  m.body.append(wrap);
+  m.closeButton?.focus();
 }
 
 // ---- Command palette ----------------------------------------------------------------------
@@ -494,7 +464,7 @@ export function openShortcuts(commands) {
  * @param {Command[]} commands
  */
 export async function openPalette(commands) {
-  const m = modal("Command palette");
+  const m = modal("Command palette", { size: "palette" });
   const listId = uid("palette");
   /** @type {{ label: string, keys: string[], run: () => void }[]} */
   const items = [];
@@ -521,6 +491,7 @@ export async function openPalette(commands) {
     autocomplete: "off",
     spellcheck: "false",
     placeholder: "Type a command",
+    class: "palette-input",
   });
   const list = h("ul", {
     role: "listbox",

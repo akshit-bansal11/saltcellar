@@ -70,31 +70,32 @@ const ICONS = {
   refresh: ["M20 11a8 8 0 0 0-14-4L4 9", "M4 4v5h5", "M4 13a8 8 0 0 0 14 4l2-2", "M20 20v-5h-5"],
   shield: ["M12 3l8 3v6c0 4.5-3.2 8-8 9-4.8-1-8-4.5-8-9V6z", "M9 12l2 2 4-4"],
   command: ["M9 9V6a3 3 0 1 0-3 3h12a3 3 0 1 0-3-3v12a3 3 0 1 0 3-3H6a3 3 0 1 0 3 3z"],
+  x: ["M6 6l12 12", "M18 6L6 18"],
+  more: [
+    "M11 5a1 1 0 1 0 2 0 1 1 0 1 0-2 0",
+    "M11 12a1 1 0 1 0 2 0 1 1 0 1 0-2 0",
+    "M11 19a1 1 0 1 0 2 0 1 1 0 1 0-2 0",
+  ],
+  menu: ["M4 7h16", "M4 12h16", "M4 17h16"],
 };
 
 /**
- * @param {string} name
+ * @param {Record<string, string>} attrs
+ * @param {string[]} paths
  * @returns {SVGSVGElement}
  */
-export function icon(name) {
+function svgOf(attrs, paths) {
   const ns = "http://www.w3.org/2000/svg";
   const svg = document.createElementNS(ns, "svg");
   for (const [attr, value] of Object.entries({
     viewBox: "0 0 24 24",
-    width: "16",
-    height: "16",
-    fill: "none",
-    stroke: "currentColor",
-    "stroke-width": "1.75",
-    "stroke-linecap": "round",
-    "stroke-linejoin": "round",
     "aria-hidden": "true",
     focusable: "false",
-    class: "icon",
+    ...attrs,
   })) {
     svg.setAttribute(attr, value);
   }
-  for (const d of ICONS[name] ?? []) {
+  for (const d of paths) {
     const path = document.createElementNS(ns, "path");
     path.setAttribute("d", d);
     svg.append(path);
@@ -103,8 +104,62 @@ export function icon(name) {
 }
 
 /**
- * A button with an icon and a visible label. The label hides on narrow windows; the
- * accessible name always contains it (SC 2.5.3).
+ * @param {string} name
+ * @returns {SVGSVGElement}
+ */
+export function icon(name) {
+  return svgOf(
+    {
+      width: "16",
+      height: "16",
+      fill: "none",
+      stroke: "currentColor",
+      "stroke-width": "1.75",
+      "stroke-linecap": "round",
+      "stroke-linejoin": "round",
+      class: "icon",
+    },
+    ICONS[name] ?? [],
+  );
+}
+
+/** The mark: a salt crystal above a salt cellar's bowl on its foot. */
+const MARK = [
+  "M12 2.5l3 3-3 3-3-3z",
+  "M3 10.5h18c0 3.6-4 6.5-9 6.5s-9-2.9-9-6.5z",
+  "M9 18h6l1 3.5H8z",
+];
+
+/** @returns {HTMLElement} the mark in saffron and the name */
+export function brand() {
+  const mark = svgOf({ width: "20", height: "20", fill: "currentColor", class: "mark" }, MARK);
+  return h("div", { class: "brand" }, mark, h("span", { class: "brand-name" }, "Saltcellar"));
+}
+
+/**
+ * A square button that shows only an icon. Its accessible name is also its tooltip.
+ * @param {string} iconName
+ * @param {string} name
+ * @param {{ title?: string, act?: string }} [options]
+ * @returns {HTMLButtonElement}
+ */
+export function iconButton(iconName, name, { title, act } = {}) {
+  return h(
+    "button",
+    {
+      type: "button",
+      class: "btn btn-icon",
+      "aria-label": name,
+      title: title ?? name,
+      "data-act": act,
+    },
+    icon(iconName),
+  );
+}
+
+/**
+ * A button with an icon and a visible label. In the top bar the label hides on narrow
+ * windows; the accessible name always contains it (SC 2.5.3).
  * @param {{ icon?: string, label: string, name?: string, kind?: string, act?: string }} spec
  * @returns {HTMLButtonElement}
  */

@@ -57,3 +57,7 @@ published tag breaks every link and checksum made against it).
 128 MiB, t=3, p=1, floor 64 MiB / t=2.
 **Rejected:** 160-bit keys (1.x): about 80 bits after Grover. 64 MiB default (1.x): the
 benchmark target (≤ 1 s unlock) leaves room for twice the memory.
+
+## 2026-12-05 — UI redesigned to the framed-sheet desktop style
+
+**Decided:** a tinted frame (sidebar, top bar, status strip) around one white sheet, system fonts, one teal accent; saffron is kept only in the mark, because the 1.x web-page look read as a website, not a desktop tool.

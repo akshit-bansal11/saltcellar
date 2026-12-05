@@ -79,9 +79,32 @@ export async function confirmRecoveryKey(page) {
  * @param {string} value
  */
 export async function addKey(page, name, value) {
-  const form = page.getByRole("form", { name: "Add a key" });
+  const form = await openAddForm(page);
   await form.getByLabel("Key name", { exact: true }).fill(name);
   await form.getByLabel("Value", { exact: true }).fill(value);
   await form.getByRole("button", { name: "Add key" }).click();
+  await expect(form).toBeHidden();
   await expect(page.getByRole("row", { name: new RegExp(name) })).toBeVisible();
+}
+
+/**
+ * Opens the "Add a key" dialog from the sheet's Add key button.
+ * @param {import("@playwright/test").Page} page
+ */
+export async function openAddForm(page) {
+  await page.getByRole("button", { name: "Add key", exact: true }).click();
+  const form = page.getByRole("form", { name: "Add a key" });
+  await expect(form).toBeVisible();
+  return form;
+}
+
+/**
+ * Opens a row's menu and returns its Edit or Delete item.
+ * @param {import("@playwright/test").Page} page
+ * @param {string} key
+ * @param {"Edit" | "Delete"} action
+ */
+export async function rowAction(page, key, action) {
+  await page.getByRole("button", { name: `More actions for ${key}` }).click();
+  return page.getByRole("button", { name: `${action} ${key}` });
 }

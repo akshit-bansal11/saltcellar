@@ -46,9 +46,9 @@ test("empty vault sheet has no accessibility violations", async ({ page }) => {
 
 test("generator dialog has no accessibility violations", async ({ page }) => {
   await openVault(page);
-  await page.getByRole("button", { name: "Generator", exact: true }).click();
+  await page.getByRole("button", { name: "Password generator", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Password generator" });
-  await expect(dialog.getByText(/^Strength: \d+ bits/)).toBeVisible();
+  await expect(dialog.getByText(/ · \d+ bits$/)).toBeVisible();
   await expectNoViolations(page);
 });
 

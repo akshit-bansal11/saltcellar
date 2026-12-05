@@ -46,6 +46,9 @@ hooks.enter = async (opened) => {
   state.extraProjects.clear();
   state.legacyDismissed = false;
   state.snapshot = opened.snapshot;
+  // Opening the vault resets the Rust side's idle clock.
+  state.activeAt = Date.now();
+  lastTouch = state.activeAt;
   try {
     state.status = await api.status();
   } catch (err) {
@@ -120,7 +123,17 @@ function activity() {
   const now = Date.now();
   if (now - lastTouch < ACTIVITY_EVERY_MS) return;
   lastTouch = now;
-  api.touch().catch(() => undefined);
+  void touch(now);
+}
+
+/** @param {number} now */
+async function touch(now) {
+  try {
+    await api.touch();
+    state.activeAt = now;
+  } catch {
+    // Nothing to show: the next activity tries again.
+  }
 }
 
 document.addEventListener("keydown", (event) => {

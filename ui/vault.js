@@ -1,8 +1,10 @@
-// The vault screen: projects, the table of keys, the add row, and everything a row can do.
+// The vault screen: the project sidebar, the top bar, and the sheet with the table of keys
+// and everything a row can do.
 
 import * as api from "./api.js";
-import { askDialog, confirmDialog } from "./dialogs.js";
-import { alertLine, button, h, icon, run } from "./dom.js";
+import { commands } from "./commands.js";
+import { askDialog, confirmDialog, modal } from "./dialogs.js";
+import { alertLine, brand, button, h, icon, iconButton, run, uid } from "./dom.js";
 import {
   byId,
   copyText,
@@ -11,6 +13,7 @@ import {
   formatDate,
   hideRevealed,
   hooks,
+  IDLE_LOCK_MS,
   MASK,
   MOD,
   projectNames,
@@ -22,13 +25,20 @@ import {
   startClipboard,
   state,
 } from "./state.js";
-import { importFlow, openGenerator, openSettings } from "./tools.js";
+import {
+  importFlow,
+  keyChips,
+  openGenerator,
+  openPalette,
+  openSettings,
+  openShortcuts,
+} from "./tools.js";
 
 /**
- * @typedef {{ nav: HTMLElement, heading: HTMLElement, meta: HTMLElement,
- *   deleteProject: HTMLButtonElement, banner: HTMLElement, search: HTMLInputElement,
- *   table: HTMLTableElement, tbody: HTMLTableSectionElement, empty: HTMLElement,
- *   addKey: HTMLInputElement, addValue: HTMLInputElement, addError: HTMLElement,
+ * @typedef {{ root: HTMLElement, nav: HTMLElement, menuButton: HTMLButtonElement,
+ *   heading: HTMLElement, meta: HTMLElement, deleteProject: HTMLButtonElement,
+ *   addButton: HTMLButtonElement, banner: HTMLElement, search: HTMLInputElement,
+ *   tbody: HTMLTableSectionElement, empty: HTMLElement,
  *   editRow: HTMLTableRowElement | null }} View
  */
 
@@ -36,6 +46,10 @@ import { importFlow, openGenerator, openSettings } from "./tools.js";
 let view = null;
 /** The row that has the single tab stop (roving tabindex). */
 let activeKey = "";
+/** The key name field of the open add dialog, if one is open. */
+let addingKey = /** @type {HTMLInputElement | null} */ (null);
+/** @type {number | undefined} */
+let idleTimer;
 
 /** @returns {api.Row[]} every key of the current project */
 function projectRows() {
@@ -61,6 +75,15 @@ function keysWord(n) {
   return `${n} ${n === 1 ? "key" : "keys"}`;
 }
 
+/**
+ * A date for the middle of a sentence: "today", "yesterday" or "3 Dec 2026".
+ * @param {number} updated
+ */
+function sentenceDate(updated) {
+  const when = formatDate(updated);
+  return /^\d/.test(when) ? when : when.toLowerCase();
+}
+
 // ---- Value fields with a show/hide toggle -------------------------------------------------
 
 /**
@@ -69,31 +92,27 @@ function keysWord(n) {
  * @returns {HTMLButtonElement}
  */
 function revealToggle(input, name) {
-  const toggle = h(
-    "button",
-    {
-      type: "button",
-      class: "btn btn-quiet btn-square toggle",
-      "aria-label": `Show ${name}`,
-      "aria-pressed": "false",
-    },
-    icon("eye"),
-  );
+  const toggle = iconButton("eye", `Show ${name}`);
+  toggle.setAttribute("aria-pressed", "false");
   /** @type {number | undefined} */
   let timer;
+  /** @param {boolean} shown */
+  const paint = (shown) => {
+    const label = `${shown ? "Hide" : "Show"} ${name}`;
+    toggle.setAttribute("aria-pressed", String(shown));
+    toggle.setAttribute("aria-label", label);
+    toggle.title = label;
+    toggle.replaceChildren(icon(shown ? "eye-off" : "eye"));
+  };
   const hide = () => {
     clearTimeout(timer);
     input.type = "password";
-    toggle.setAttribute("aria-pressed", "false");
-    toggle.setAttribute("aria-label", `Show ${name}`);
-    toggle.replaceChildren(icon("eye"));
+    paint(false);
   };
   toggle.addEventListener("click", () => {
     if (input.type === "password") {
       input.type = "text";
-      toggle.setAttribute("aria-pressed", "true");
-      toggle.setAttribute("aria-label", `Hide ${name}`);
-      toggle.replaceChildren(icon("eye-off"));
+      paint(true);
       timer = window.setTimeout(hide, REVEAL_MS);
     } else {
       hide();
@@ -114,6 +133,39 @@ function isRevealed(row) {
 }
 
 /**
+ * Puts a row's menu under its button, or above it when there is no room below.
+ * @param {HTMLElement} menu
+ * @param {HTMLElement} opener
+ */
+function placeMenu(menu, opener) {
+  const box = opener.getBoundingClientRect();
+  const below = box.bottom + 96 < window.innerHeight;
+  menu.style.top = below ? `${box.bottom + 4}px` : "auto";
+  menu.style.bottom = below ? "auto" : `${window.innerHeight - box.top + 4}px`;
+  menu.style.right = `${window.innerWidth - box.right}px`;
+}
+
+/**
+ * @param {string} iconName
+ * @param {string} label
+ * @param {string} name
+ * @param {string} act
+ */
+function menuItem(iconName, label, name, act) {
+  return h(
+    "button",
+    {
+      type: "button",
+      class: act === "delete" ? "menu-item menu-item-danger" : "menu-item",
+      "aria-label": name,
+      "data-act": act,
+    },
+    icon(iconName),
+    h("span", {}, label),
+  );
+}
+
+/**
  * @param {api.Row} row
  * @returns {HTMLTableRowElement}
  */
@@ -129,53 +181,35 @@ function rowEl(row) {
         h("span", { "aria-hidden": "true" }, MASK),
         h("span", { class: "sr" }, "Hidden"),
       );
-  const when = h(
-    "time",
-    { datetime: row.updated > 0 ? dateOf(row.updated).toISOString() : null },
-    formatDate(row.updated),
-  );
-  const remove = button({
-    icon: "trash",
-    label: "Delete",
-    name: `Delete ${row.key}`,
-    kind: "quiet",
-    act: "delete",
+  const datetime = row.updated > 0 ? dateOf(row.updated).toISOString() : null;
+  const toggleName = `${shown ? "Hide" : "Show"} value of ${row.key}`;
+  const toggle = iconButton(shown ? "eye-off" : "eye", toggleName, { act: "toggle" });
+  const copy = button({
+    icon: "copy",
+    label: "Copy",
+    name: `Copy value of ${row.key}`,
+    kind: "ghost",
+    act: "copy",
   });
-  remove.classList.add("btn-delete");
+  const menu = h(
+    "div",
+    { id: uid("row-menu"), popover: "auto", class: "menu" },
+    menuItem("pencil", "Edit", `Edit ${row.key}`, "edit"),
+    menuItem("trash", "Delete", `Delete ${row.key}`, "delete"),
+  );
+  const more = iconButton("more", `More actions for ${row.key}`, { title: "Edit or delete" });
+  more.setAttribute("popovertarget", menu.id);
+  more.addEventListener("click", () => placeMenu(menu, more));
   tr.append(
-    h("th", { scope: "row", class: "cell-key" }, row.key),
-    h("td", { class: "cell-value" }, value),
-    h("td", { class: "cell-when" }, when),
     h(
-      "td",
-      { class: "cell-actions" },
-      h(
-        "div",
-        { class: "row-actions" },
-        button({
-          icon: shown ? "eye-off" : "eye",
-          label: shown ? "Hide" : "Show",
-          name: `${shown ? "Hide" : "Show"} value of ${row.key}`,
-          kind: "quiet",
-          act: "toggle",
-        }),
-        button({
-          icon: "copy",
-          label: "Copy",
-          name: `Copy value of ${row.key}`,
-          kind: "quiet",
-          act: "copy",
-        }),
-        button({
-          icon: "pencil",
-          label: "Edit",
-          name: `Edit ${row.key}`,
-          kind: "quiet",
-          act: "edit",
-        }),
-        remove,
-      ),
+      "th",
+      { scope: "row", class: "cell-key" },
+      row.key,
+      h("span", { class: "when-inline" }, `Updated ${sentenceDate(row.updated)}`),
     ),
+    h("td", { class: "cell-value" }, h("div", { class: "value-wrap" }, value, toggle)),
+    h("td", { class: "cell-when" }, h("time", { datetime }, formatDate(row.updated))),
+    h("td", { class: "cell-actions" }, h("div", { class: "row-actions" }, copy, more, menu)),
   );
   return tr;
 }
@@ -314,6 +348,23 @@ function syncTabStops() {
   }
 }
 
+function paintMeta() {
+  if (!view) return;
+  const all = projectRows();
+  const query = state.filter.trim();
+  if (query) {
+    const n = visibleRows().length;
+    const verb = n === 1 ? "matches" : "match";
+    view.meta.textContent = `${n} of ${keysWord(all.length)} ${verb} “${query}”`;
+    return;
+  }
+  const latest = Math.max(0, ...all.map((row) => row.updated));
+  view.meta.textContent =
+    latest > 0
+      ? `${keysWord(all.length)} · last changed ${sentenceDate(latest)}`
+      : keysWord(all.length);
+}
+
 function paintRows() {
   if (!view) return;
   const saved = captureFocus();
@@ -332,18 +383,17 @@ function paintRows() {
     return rowEl(row);
   });
   view.tbody.replaceChildren(...nodes);
-  view.table.hidden = rows.length === 0;
   view.empty.replaceChildren();
   if (rows.length === 0) {
     if (all.length === 0) {
       const add = h("button", { type: "button", class: "btn btn-primary" }, "Add a key");
-      add.addEventListener("click", () => view?.addKey.focus());
+      add.addEventListener("click", () => openAddDialog());
       view.empty.append(
         h("h2", {}, `No keys in ${state.project} yet`),
         h(
           "p",
           {},
-          "Add a key name and its value below. Values are encrypted on this computer and hidden until you ask to see one.",
+          "Values are encrypted on this computer and stay hidden until you ask to see one.",
         ),
         add,
       );
@@ -363,6 +413,7 @@ function paintRows() {
     }
   }
   view.empty.hidden = rows.length > 0;
+  paintMeta();
   syncTabStops();
   restoreFocus(saved);
 }
@@ -382,7 +433,10 @@ function paintProjects() {
       h("span", { class: "project-count", "aria-hidden": "true" }, String(count)),
       h("span", { class: "sr" }, ` ${keysWord(count)}`),
     );
-    item.addEventListener("click", () => switchTo(name));
+    item.addEventListener("click", () => {
+      switchTo(name);
+      setNav(false);
+    });
     return h("li", {}, item);
   });
   view.nav.replaceChildren(h("ul", { class: "project-list" }, ...items));
@@ -391,7 +445,6 @@ function paintProjects() {
 function paintHeader() {
   if (!view) return;
   view.heading.textContent = state.project;
-  view.meta.textContent = keysWord(projectRows().length);
   view.deleteProject.hidden = sameName(state.project, DEFAULT_PROJECT);
   document.title = `${state.project} – Saltcellar`;
 }
@@ -434,6 +487,18 @@ function paintAll() {
 
 // ---- Switching and project actions --------------------------------------------------------
 
+/**
+ * Opens or closes the project sheet that replaces the sidebar in a narrow window.
+ * @param {boolean} open
+ */
+function setNav(open) {
+  if (!view || view.root.classList.contains("nav-open") === open) return;
+  view.root.classList.toggle("nav-open", open);
+  view.menuButton.setAttribute("aria-expanded", String(open));
+  if (open) view.nav.querySelector("button")?.focus();
+  else view.menuButton.focus();
+}
+
 /** @param {string} name */
 function switchTo(name) {
   if (!view || sameName(name, state.project)) return;
@@ -446,7 +511,6 @@ function switchTo(name) {
   state.project = projectNames().find((candidate) => sameName(candidate, name)) ?? name;
   state.filter = "";
   view.search.value = "";
-  view.addError.textContent = "";
   activeKey = "";
   paintAll();
 }
@@ -480,7 +544,7 @@ async function newProjectFlow() {
       say(`Project ${name} is ready. It is saved when you add its first key.`);
     },
   });
-  if (ok) view?.addKey.focus();
+  if (ok) view?.addButton.focus();
 }
 
 async function deleteProjectFlow() {
@@ -561,7 +625,7 @@ async function deleteRow(row) {
     hooks.applySnapshot(snapshot);
     say(`Deleted ${row.key}.`);
     if (neighbour) focusRow(neighbour.key);
-    else view?.addKey.focus();
+    else view?.addButton.focus();
   } catch (err) {
     sayError(api.messageOf(err));
   }
@@ -595,6 +659,17 @@ function onTableKey(event) {
   const target = event.target;
   if (!(target instanceof HTMLElement)) return;
   if (target instanceof HTMLInputElement) return; // the edit row handles its own keys
+  const menu = target.closest("[popover]");
+  if (menu instanceof HTMLElement) {
+    // Inside a row's menu only Escape means something: close it, back to its button.
+    if (event.key === "Escape") {
+      event.preventDefault();
+      menu.hidePopover();
+      const opener = view.tbody.querySelector(`[popovertarget="${menu.id}"]`);
+      if (opener instanceof HTMLElement) opener.focus();
+    }
+    return;
+  }
   const tr = target.closest("tr");
   const rows = [...view.tbody.rows];
   const row = tr?.dataset.key ? findRow(tr.dataset.key) : undefined;
@@ -641,21 +716,25 @@ function onTableKey(event) {
 
 // ---- Adding -------------------------------------------------------------------------------
 
-async function submitAdd() {
-  if (!view) return;
-  const { addKey, addValue, addError } = view;
-  const key = addKey.value.trim();
-  const value = addValue.value;
-  addValue.value = "";
-  addError.textContent = "";
+/**
+ * @typedef {{ m: import("./dialogs.js").Modal, keyInput: HTMLInputElement,
+ *   valueInput: HTMLInputElement, error: HTMLElement, submit: HTMLButtonElement }} AddForm
+ */
+
+/** @param {AddForm} form */
+async function submitAdd({ m, keyInput, valueInput, error, submit }) {
+  const key = keyInput.value.trim();
+  const value = valueInput.value;
+  valueInput.value = "";
+  error.textContent = "";
   if (!key) {
-    addError.textContent = "Enter a key name.";
-    addKey.focus();
+    error.textContent = "Enter a key name.";
+    keyInput.focus();
     return;
   }
   if (!value) {
-    addError.textContent = `Enter a value for ${key}.`;
-    addValue.focus();
+    error.textContent = `Enter a value for ${key}.`;
+    valueInput.focus();
     return;
   }
   const project = state.project;
@@ -667,28 +746,109 @@ async function submitAdd() {
       danger: true,
     });
     if (!ok) {
-      addValue.value = value;
-      addValue.focus();
+      valueInput.value = value;
+      valueInput.focus();
       return;
     }
   }
-  const submit = document.getElementById("add-submit");
-  if (!(submit instanceof HTMLButtonElement)) return;
   await run(
     submit,
     "Adding…",
     async () => {
       const snapshot = await api.save(project, key, value);
-      addKey.value = "";
       hooks.applySnapshot(snapshot);
       say(snapshot.saved === false ? `Replaced ${key}.` : `Added ${key}.`);
-      addKey.focus();
+      m.close();
+      await m.closed;
+      focusRow(key);
     },
     (message) => {
-      addError.textContent = message;
-      addKey.focus();
+      error.textContent = message;
+      keyInput.focus();
     },
   );
+}
+
+/**
+ * @param {string} id
+ * @param {string} label
+ * @param {...import("./dom.js").Child} control
+ */
+function addField(id, label, ...control) {
+  const labelEl = h("label", { for: id, class: "field-label" }, label);
+  return h("div", { class: "field" }, labelEl, ...control);
+}
+
+function openAddDialog() {
+  if (addingKey) {
+    addingKey.focus();
+    return;
+  }
+  const m = modal("Add a key");
+  const keyId = uid("f");
+  const valueId = uid("f");
+  const keyInput = h("input", {
+    id: keyId,
+    type: "text",
+    autocomplete: "off",
+    spellcheck: "false",
+    autocapitalize: "off",
+    placeholder: "STRIPE_SECRET_KEY",
+  });
+  const valueInput = h("input", {
+    id: valueId,
+    type: "password",
+    autocomplete: "off",
+    spellcheck: "false",
+    autocapitalize: "off",
+  });
+  const error = alertLine();
+  const generate = button({
+    icon: "spark",
+    label: "Generate",
+    name: "Generate a password",
+    kind: "quiet",
+  });
+  generate.addEventListener("click", () => {
+    openGenerator((value) => {
+      valueInput.value = value;
+      valueInput.focus();
+      say("Generated password placed in the value field.");
+    });
+  });
+  const cancel = h("button", { type: "button", class: "btn" }, "Cancel");
+  cancel.addEventListener("click", () => m.close());
+  const submit = h("button", { type: "submit", class: "btn btn-primary" }, "Add key");
+  const form = h(
+    "form",
+    { "aria-label": "Add a key", novalidate: true },
+    addField(keyId, "Key name", keyInput),
+    addField(
+      valueId,
+      "Value",
+      h(
+        "div",
+        { class: "input-row" },
+        valueInput,
+        revealToggle(valueInput, "the new value"),
+        generate,
+      ),
+    ),
+    error,
+    h("div", { class: "dialog-actions" }, cancel, submit),
+  );
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    void submitAdd({ m, keyInput, valueInput, error, submit });
+  });
+  m.body.append(form);
+  addingKey = keyInput;
+  keyInput.focus();
+  void m.closed.then(() => {
+    addingKey = null;
+    keyInput.value = "";
+    valueInput.value = "";
+  });
 }
 
 // ---- Screen -------------------------------------------------------------------------------
@@ -700,31 +860,75 @@ function ensureProject() {
 }
 
 /**
- * @param {string} label
  * @param {string} iconName
+ * @param {string} label
  * @param {string} shortcut
  * @param {() => void} onClick
  */
-function barButton(label, iconName, shortcut, onClick) {
-  const el = button({ icon: iconName, label, name: label });
-  el.title = `${label} (${shortcut})`;
+function sideRow(iconName, label, shortcut, onClick) {
+  const el = h(
+    "button",
+    { type: "button", class: "side-row", title: `${label} (${shortcut})` },
+    icon(iconName),
+    h("span", {}, label),
+  );
   el.addEventListener("click", onClick);
   return el;
+}
+
+/**
+ * The auto-lock timer. The Rust side locks IDLE_LOCK_MS after the last unlock or touch;
+ * the page knows when it last sent either, so it counts down from there.
+ * @returns {HTMLElement}
+ */
+function autoLock() {
+  const text = h("p", { class: "autolock-text" });
+  const fill = h("span", { class: "track-fill" });
+  const lockNow = h("button", { type: "button", class: "link" }, "Lock now");
+  lockNow.addEventListener("click", () => void hooks.lock());
+  const paint = () => {
+    if (state.screen !== "vault") {
+      clearInterval(idleTimer);
+      return;
+    }
+    const left = Math.max(0, state.activeAt + IDLE_LOCK_MS - Date.now());
+    const seconds = Math.ceil(left / 1000);
+    const minutes = Math.floor(seconds / 60);
+    text.textContent = `Locks in ${minutes}:${String(seconds % 60).padStart(2, "0")}`;
+    fill.style.width = `${(left / IDLE_LOCK_MS) * 100}%`;
+  };
+  paint();
+  clearInterval(idleTimer);
+  idleTimer = window.setInterval(paint, 1000);
+  return h(
+    "div",
+    { class: "autolock" },
+    text,
+    h("span", { class: "track", "aria-hidden": "true" }, fill),
+    lockNow,
+  );
 }
 
 export function renderVault() {
   state.screen = "vault";
   ensureProject();
 
-  const heading = h("h1", { tabindex: "-1" });
+  const headingId = uid("project-title");
+  const heading = h("h1", { tabindex: "-1", id: headingId });
   const meta = h("p", { class: "meta" });
-  const deleteProject = button({ icon: "trash", label: "Delete project", kind: "quiet" });
+  const deleteProject = iconButton("trash", "Delete project");
   deleteProject.addEventListener("click", () => void deleteProjectFlow());
+  const generate = button({ icon: "spark", label: "Generate" });
+  generate.title = `Generate a password (${MOD}+G)`;
+  generate.addEventListener("click", () => hooks.openGenerator());
+  const addButton = button({ icon: "plus", label: "Add key", kind: "primary" });
+  addButton.title = `Add key (${MOD}+N)`;
+  addButton.addEventListener("click", () => openAddDialog());
   const banner = h("section", { class: "banner", "aria-label": "Saltcellar 1.x vault found" });
   const nav = h("nav", { class: "projects", "aria-label": "Projects" });
 
-  const newProject = button({ icon: "plus", label: "New project" });
-  newProject.title = `New project (${MOD}+Shift+N)`;
+  const newProject = iconButton("plus", "New project", { title: `New project (${MOD}+Shift+N)` });
+  newProject.classList.add("btn-small");
   newProject.addEventListener("click", () => hooks.newProject());
 
   const search = h("input", {
@@ -761,7 +965,10 @@ export function renderVault() {
     const control = target?.closest("button[data-act]");
     const key = control?.closest("tr")?.dataset.key;
     const row = key ? findRow(key) : undefined;
-    if (control instanceof HTMLElement && row) act(control.dataset.act ?? "", row);
+    if (!(control instanceof HTMLElement) || !row) return;
+    const menu = control.closest("[popover]");
+    if (menu instanceof HTMLElement) menu.hidePopover();
+    act(control.dataset.act ?? "", row);
   });
   const table = h(
     "table",
@@ -773,118 +980,107 @@ export function renderVault() {
       h(
         "tr",
         {},
-        h("th", { scope: "col" }, "Key name"),
-        h("th", { scope: "col" }, "Value"),
-        h("th", { scope: "col" }, "Updated"),
-        h("th", { scope: "col" }, h("span", { class: "sr" }, "Actions")),
+        h("th", { scope: "col", class: "col-key" }, "Key"),
+        h("th", { scope: "col", class: "col-value" }, "Value"),
+        h("th", { scope: "col", class: "col-when" }, "Updated"),
+        h("th", { scope: "col", class: "col-actions" }, h("span", { class: "sr" }, "Actions")),
       ),
     ),
     tbody,
   );
   const empty = h("div", { class: "empty" });
 
-  const addKey = h("input", {
-    type: "text",
-    autocomplete: "off",
-    spellcheck: "false",
-    autocapitalize: "off",
-    placeholder: "STRIPE_SECRET_KEY",
-  });
-  const addValue = h("input", {
-    type: "password",
-    autocomplete: "off",
-    spellcheck: "false",
-    autocapitalize: "off",
-  });
-  const addError = alertLine("field-error");
-  const generate = button({ icon: "spark", label: "Generate", name: "Generate a password" });
-  generate.title = `Generate a password (${MOD}+G)`;
-  generate.addEventListener("click", () => hooks.openGenerator());
-  const addForm = h(
-    "form",
-    { class: "add", "aria-label": "Add a key", novalidate: true },
-    h(
-      "div",
-      { class: "field" },
-      h("label", {}, h("span", { class: "field-label" }, "Key name"), addKey),
-    ),
-    h(
-      "div",
-      { class: "field field-value" },
-      h("label", {}, h("span", { class: "field-label" }, "Value"), addValue),
-      revealToggle(addValue, "the new value"),
-    ),
-    generate,
-    h("button", { type: "submit", class: "btn btn-primary", id: "add-submit" }, "Add key"),
-    addError,
+  const menuButton = iconButton("menu", "Projects and tools");
+  menuButton.classList.add("menu-btn");
+  menuButton.setAttribute("aria-expanded", "false");
+  const palette = h(
+    "button",
+    {
+      type: "button",
+      class: "btn btn-quiet palette-btn",
+      "aria-label": "Command palette",
+      title: `Command palette (${MOD}+K)`,
+    },
+    icon("command"),
+    h("span", { class: "shortcut-hint", "aria-hidden": "true" }, keyChips(["Mod", "K"])),
   );
-  addForm.addEventListener("submit", (event) => {
-    event.preventDefault();
-    void submitAdd();
-  });
+  palette.addEventListener("click", () => void openPalette(commands));
+  const lock = button({ icon: "lock", label: "Lock" });
+  lock.title = `Lock (${MOD}+L)`;
+  lock.addEventListener("click", () => void hooks.lock());
 
-  const bar = h(
-    "header",
-    { class: "bar" },
-    h("div", { class: "bar-title" }, heading, meta),
-    h(
-      "div",
-      { class: "bar-actions" },
-      deleteProject,
-      barButton("Generator", "spark", `${MOD}+G`, () => hooks.openGenerator()),
-      barButton("Settings", "settings", `${MOD}+,`, () => openSettings()),
-      barButton("Lock", "lock", `${MOD}+L`, () => void hooks.lock()),
-    ),
-  );
-
-  const brand = h(
+  const sidebar = h(
     "div",
-    { class: "brand" },
-    h("span", { class: "brand-mark" }, icon("shield")),
-    h("span", { class: "brand-name" }, "Saltcellar"),
-  );
-
-  const main = byId("main");
-  main.replaceChildren(
+    { class: "sidebar", id: uid("sidebar") },
+    brand(),
+    h("div", { class: "group-head" }, h("span", {}, "Projects"), newProject),
+    nav,
     h(
       "div",
-      { class: "vault" },
-      h("div", { class: "sidebar" }, brand, nav, newProject),
+      { class: "side-foot" },
+      sideRow("spark", "Password generator", `${MOD}+G`, () => hooks.openGenerator()),
+      sideRow("settings", "Settings", `${MOD}+,`, () => openSettings()),
+      sideRow("keyboard", "Keyboard shortcuts", "F1", () => openShortcuts(commands)),
+      autoLock(),
+    ),
+  );
+  menuButton.setAttribute("aria-controls", sidebar.id);
+  menuButton.addEventListener("click", () => setNav(!view?.root.classList.contains("nav-open")));
+  sidebar.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && view?.root.classList.contains("nav-open")) {
+      event.preventDefault();
+      setNav(false);
+    }
+  });
+  const scrim = h("div", { class: "scrim" });
+  scrim.addEventListener("click", () => setNav(false));
+
+  const root = h(
+    "div",
+    { class: "vault" },
+    sidebar,
+    scrim,
+    h(
+      "header",
+      { class: "topbar" },
+      menuButton,
+      h(
+        "label",
+        { class: "search" },
+        h("span", { class: "sr" }, "Search key names in this project"),
+        icon("search"),
+        search,
+        h("span", { class: "shortcut-hint", "aria-hidden": "true" }, keyChips(["Mod", "F"])),
+      ),
+      h("div", { class: "topbar-actions" }, palette, lock),
+    ),
+    h(
+      "section",
+      { class: "sheet", "aria-labelledby": headingId },
+      banner,
       h(
         "div",
-        { class: "content" },
-        bar,
-        banner,
-        h(
-          "div",
-          { class: "toolbar" },
-          h(
-            "label",
-            { class: "search" },
-            h("span", { class: "sr" }, "Search key names in this project"),
-            icon("search"),
-            search,
-          ),
-        ),
-        h("div", { class: "table-wrap" }, table, empty),
-        addForm,
+        { class: "sheet-head" },
+        h("div", { class: "sheet-title" }, heading, meta),
+        h("div", { class: "sheet-actions" }, deleteProject, generate, addButton),
       ),
+      h("div", { class: "table-wrap" }, table, empty),
     ),
   );
+  byId("main").replaceChildren(root);
 
   view = {
+    root,
     nav,
+    menuButton,
     heading,
     meta,
     deleteProject,
+    addButton,
     banner,
     search,
-    table,
     tbody,
     empty,
-    addKey,
-    addValue,
-    addError,
     editRow: null,
   };
   activeKey = "";
@@ -895,7 +1091,7 @@ export function renderVault() {
 // ---- Hooks the rest of the page calls -----------------------------------------------------
 
 hooks.paintReveal = () => paintRows();
-hooks.focusAdd = () => view?.addKey.focus();
+hooks.focusAdd = () => openAddDialog();
 hooks.focusSearch = () => view?.search.focus();
 hooks.newProject = () => void newProjectFlow();
 hooks.switchProject = (index) => {
@@ -908,14 +1104,7 @@ hooks.stepProject = (step) => {
   const next = names[(at + step + names.length) % names.length];
   if (next) switchTo(next);
 };
-hooks.openGenerator = () => {
-  openGenerator((value) => {
-    if (!view) return;
-    view.addValue.value = value;
-    view.addValue.focus();
-    say("Generated password placed in the value field.");
-  });
-};
+hooks.openGenerator = () => openGenerator(null);
 hooks.applySnapshot = (snapshot) => {
   state.snapshot = snapshot;
   for (const project of snapshot.projects) {

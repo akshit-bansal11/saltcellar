@@ -4,6 +4,8 @@ import * as api from "./api.js";
 
 /** How long a revealed value stays on screen. */
 export const REVEAL_MS = 30_000;
+/** The Rust side locks after this long without activity: IDLE_LOCK in app/src/main.rs. */
+export const IDLE_LOCK_MS = 5 * 60_000;
 export const IS_MAC = /Mac|iPhone|iPad/.test(navigator.userAgent);
 /** The modifier name for this platform, for labels. Either Ctrl or Cmd works as the key. */
 export const MOD = IS_MAC ? "Cmd" : "Ctrl";
@@ -33,6 +35,8 @@ export const state = {
   legacyDismissed: false,
   /** Why the vault is locked, shown on the unlock screen. */
   lockNotice: "",
+  /** When the Rust side last heard of activity (unlock or touch), for the auto-lock timer. */
+  activeAt: 0,
 };
 
 /**
@@ -212,7 +216,11 @@ export function wipeSecrets() {
 
 // ---- Dates --------------------------------------------------------------------------------
 
-const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
+const dateFormat = new Intl.DateTimeFormat("en-GB", {
+  day: "numeric",
+  month: "short",
+  year: "numeric",
+});
 
 /**
  * `updated` is a Unix timestamp. Seconds are expected; a value too big to be seconds is
@@ -226,8 +234,17 @@ export function dateOf(updated) {
 
 /**
  * @param {number} updated
- * @returns {string}
+ * @returns {string} "Today", "Yesterday", a date such as "3 Dec 2026", or "Unknown"
  */
 export function formatDate(updated) {
-  return updated > 0 ? dateFormat.format(dateOf(updated)) : "Unknown";
+  if (updated <= 0) return "Unknown";
+  const date = dateOf(updated);
+  const day = new Date(date);
+  day.setHours(0, 0, 0, 0);
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const days = Math.round((today.getTime() - day.getTime()) / 86_400_000);
+  if (days === 0) return "Today";
+  if (days === 1) return "Yesterday";
+  return dateFormat.format(date);
 }

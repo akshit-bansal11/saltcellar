@@ -1,7 +1,7 @@
 // Dialog primitives built on <dialog>: focus returns to the opener, Escape closes (except
 // where closing would skip something), the page behind is inert.
 
-import { alertLine, codeOf, field, h, run, uid } from "./dom.js";
+import { alertLine, codeOf, field, h, iconButton, run, uid } from "./dom.js";
 import { copyText } from "./state.js";
 
 /** @type {Map<HTMLDialogElement, () => void>} each dialog with its way to close for good */
@@ -18,23 +18,26 @@ export function anyDialogOpen() {
 
 /**
  * @typedef {{ dialog: HTMLDialogElement, body: HTMLElement, closed: Promise<void>,
- *   close: () => void }} Modal
+ *   close: () => void, closeButton: HTMLButtonElement | null }} Modal
  */
 
 /**
  * @param {string} title
- * @param {{ dismissible?: boolean, wide?: boolean }} [options] a non-dismissible dialog
- *   ignores Escape and only closes through close()
+ * @param {{ dismissible?: boolean, size?: "wide" | "settings" | "palette" }} [options] a
+ *   non-dismissible dialog ignores Escape and only closes through close(); the palette
+ *   keeps its title for screen readers only
  * @returns {Modal}
  */
-export function modal(title, { dismissible = true, wide = false } = {}) {
+export function modal(title, { dismissible = true, size } = {}) {
   const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-  const heading = h("h2", { id: uid("dialog-title") }, title);
+  const bare = size === "palette";
+  const heading = h("h2", { id: uid("dialog-title"), class: bare ? "sr" : null }, title);
+  const closeButton = dismissible && !bare ? iconButton("x", "Close") : null;
   const body = h("div", { class: "dialog-body" });
   const dialog = h(
     "dialog",
-    { class: wide ? "dialog dialog-wide" : "dialog", "aria-labelledby": heading.id },
-    heading,
+    { class: size ? `dialog dialog-${size}` : "dialog", "aria-labelledby": heading.id },
+    bare ? heading : h("div", { class: "dialog-head" }, heading, closeButton),
     body,
   );
   let allowClose = dismissible;
@@ -62,10 +65,11 @@ export function modal(title, { dismissible = true, wide = false } = {}) {
     allowClose = true;
     dialog.close();
   };
+  closeButton?.addEventListener("click", close);
   document.body.append(dialog);
   open.set(dialog, close);
   dialog.showModal();
-  return { dialog, body, closed, close };
+  return { dialog, body, closed, close, closeButton };
 }
 
 /**
@@ -159,7 +163,7 @@ export async function askDialog(spec) {
  */
 export async function showRecoveryKey(recoveryKey) {
   let secret = recoveryKey;
-  const m = modal("Save your recovery key", { dismissible: false, wide: true });
+  const m = modal("Save your recovery key", { dismissible: false, size: "wide" });
   const groups = secret.replace(/[^A-Za-z0-9]/g, "").match(/.{1,4}/g) ?? [];
   const keyBox = h(
     "p",
@@ -182,7 +186,7 @@ export async function showRecoveryKey(recoveryKey) {
       "This key opens your vault if you forget the master password. It is shown once and Saltcellar does not keep a copy you can read.",
     ),
     keyBox,
-    h("div", { class: "dialog-actions dialog-actions-start" }, copy),
+    h("div", { class: "key-actions" }, copy),
     h(
       "p",
       { class: "field-hint" },
