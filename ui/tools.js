@@ -205,8 +205,7 @@ export async function importFlow(purpose) {
     return;
   }
   if (!path) return;
-  const found = purpose === "found-legacy";
-  const result = { report: /** @type {api.Imported | null} */ (null), tried: false };
+  const result = { report: /** @type {api.Imported | null} */ (null) };
   const ok = await askDialog({
     title: "Import a Saltcellar 1.x vault",
     intro: `File: ${path}. Keys you already have here are kept when they are newer.`,
@@ -215,17 +214,9 @@ export async function importFlow(purpose) {
     ],
     submitLabel: "Import",
     busyLabel: "Importing…",
+    // The file stays chosen until its password works, so a retry needs no dialog.
     work: async ([password = ""]) => {
-      if (result.tried && !found && !(await api.chooseFile(purpose))) {
-        throw new Error("No file chosen.");
-      }
-      result.tried = true;
-      try {
-        result.report = await api.importLegacy(password);
-      } catch (err) {
-        const message = api.messageOf(err);
-        throw new Error(found ? message : `${message} Saltcellar forgets the file after each try: you will choose it again.`);
-      }
+      result.report = await api.importLegacy(password);
     },
   });
   const report = result.report;

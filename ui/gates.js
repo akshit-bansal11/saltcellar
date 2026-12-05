@@ -243,7 +243,7 @@ async function restoreFlow() {
     return;
   }
   if (!path) return;
-  const out = { opened: /** @type {api.Opened | null} */ (null), tried: false };
+  const out = { opened: /** @type {api.Opened | null} */ (null) };
   const ok = await askDialog({
     title: "Restore from a backup",
     intro: `File: ${path}`,
@@ -252,16 +252,9 @@ async function restoreFlow() {
     ],
     submitLabel: "Restore",
     busyLabel: "Restoring…",
+    // The file stays chosen until its password works, so a retry needs no dialog.
     work: async ([password = ""]) => {
-      if (out.tried && !(await api.chooseFile("backup"))) throw new Error("No file chosen.");
-      out.tried = true;
-      try {
-        out.opened = await api.restore(password);
-      } catch (err) {
-        throw new Error(
-          `${api.messageOf(err)} Saltcellar forgets the file after each try: you will choose it again.`,
-        );
-      }
+      out.opened = await api.restore(password);
     },
   });
   if (ok && out.opened) await hooks.enter(out.opened);

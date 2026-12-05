@@ -782,6 +782,23 @@ table.keys {
   border-collapse: collapse;
 }
 
+.shortcut-table {
+  inline-size: 100%;
+  border-collapse: collapse;
+  font-size: var(--text-sm);
+}
+
+.shortcut-table th,
+.shortcut-table td {
+  padding: var(--space-1) 0;
+  text-align: start;
+  font-weight: var(--weight-regular);
+}
+
+.shortcut-table td {
+  text-align: end;
+}
+
 table.keys th,
 table.keys td {
   padding: var(--space-2) var(--space-3);
@@ -1095,23 +1112,6 @@ dialog.dialog > h2 {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
   gap: var(--space-4) var(--space-5);
-}
-
-.shortcut-table {
-  inline-size: 100%;
-  border-collapse: collapse;
-  font-size: var(--text-sm);
-}
-
-.shortcut-table th,
-.shortcut-table td {
-  padding: var(--space-1) 0;
-  text-align: start;
-  font-weight: var(--weight-regular);
-}
-
-.shortcut-table td {
-  text-align: end;
 }
 
 .chips {

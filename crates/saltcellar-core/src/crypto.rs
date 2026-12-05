@@ -300,7 +300,8 @@ mod tests {
                                  aad in proptest::collection::vec(any::<u8>(), 0..64),
                                  key in any::<[u8; KEY_LEN]>()) {
             let (nonce, ct) = seal(&key, &plain, &aad);
-            prop_assert_eq!(open(&key, &nonce, &ct, &aad).unwrap().as_slice(), plain.as_slice());
+            let opened = open(&key, &nonce, &ct, &aad).unwrap();
+            prop_assert_eq!(opened.as_slice(), plain.as_slice());
         }
 
         #[test]
