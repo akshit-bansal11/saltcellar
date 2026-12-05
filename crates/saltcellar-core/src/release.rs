@@ -15,8 +15,13 @@
 //! and the app they already trust checks it ("Check a download" in Settings)
 //! against the public key built into it.
 
-use ed25519_dalek::{Signature as EdSignature, SigningKey as EdSigningKey, VerifyingKey as EdVerifyingKey};
-use ml_dsa::{EncodedVerifyingKey, MlDsa65, Signature as MlSignature, SigningKey as MlSigningKey, VerifyingKey as MlVerifyingKey};
+use ed25519_dalek::{
+    Signature as EdSignature, SigningKey as EdSigningKey, VerifyingKey as EdVerifyingKey,
+};
+use ml_dsa::{
+    EncodedVerifyingKey, MlDsa65, Signature as MlSignature, SigningKey as MlSigningKey,
+    VerifyingKey as MlVerifyingKey,
+};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
@@ -56,7 +61,9 @@ type Seed = Zeroizing<[u8; SEED_LEN]>;
 
 fn seeds(secret: &[u8]) -> Result<(Seed, Seed)> {
     if secret.len() != SECRET_LEN || &secret[..6] != SECRET_MAGIC {
-        return Err(Error::BadSignature("That is not a Saltcellar release secret key."));
+        return Err(Error::BadSignature(
+            "That is not a Saltcellar release secret key.",
+        ));
     }
     let mut ed = Zeroizing::new([0u8; SEED_LEN]);
     let mut ml = Zeroizing::new([0u8; SEED_LEN]);
@@ -87,10 +94,9 @@ fn framed(message: &[u8]) -> Vec<u8> {
 
 /// Signs `message` with both keys in `secret_hex`; returns the signature file.
 pub fn sign(secret_hex: &str, message: &[u8]) -> Result<Vec<u8>> {
-    let secret = Zeroizing::new(
-        from_hex(secret_hex.trim())
-            .ok_or(Error::BadSignature("The release secret key is not valid hex."))?,
-    );
+    let secret = Zeroizing::new(from_hex(secret_hex.trim()).ok_or(Error::BadSignature(
+        "The release secret key is not valid hex.",
+    ))?);
     let (ed, ml) = seeds(&secret)?;
     let framed = framed(message);
     let ed_sig: EdSignature = ed25519_dalek::Signer::sign(&EdSigningKey::from_bytes(&ed), &framed);
@@ -116,8 +122,12 @@ pub fn verify(public: &[u8], message: &[u8], signature: &[u8]) -> Result<()> {
     let (ed_sig, ml_sig) = signature[6..].split_at(ED_SIGNATURE_LEN);
     let framed = framed(message);
 
-    let ed_public: [u8; ED_PUBLIC_LEN] = ed_public.try_into().map_err(|_| Error::BadSignature("The release public key is malformed."))?;
-    let ed_sig: [u8; ED_SIGNATURE_LEN] = ed_sig.try_into().map_err(|_| Error::BadSignature("The signature does not match. Do not run this file."))?;
+    let ed_public: [u8; ED_PUBLIC_LEN] = ed_public
+        .try_into()
+        .map_err(|_| Error::BadSignature("The release public key is malformed."))?;
+    let ed_sig: [u8; ED_SIGNATURE_LEN] = ed_sig
+        .try_into()
+        .map_err(|_| Error::BadSignature("The signature does not match. Do not run this file."))?;
     let ed_ok = EdVerifyingKey::from_bytes(&ed_public)
         .and_then(|key| key.verify_strict(&framed, &EdSignature::from_bytes(&ed_sig)))
         .is_ok();
@@ -239,7 +249,8 @@ mod tests {
     fn a_bare_signature_over_the_message_without_the_context_fails() {
         let (secret, public) = pair();
         let (ed, _) = seeds(&from_hex(&secret).unwrap()).unwrap();
-        let bare: EdSignature = ed25519_dalek::Signer::sign(&EdSigningKey::from_bytes(&ed), b"sums");
+        let bare: EdSignature =
+            ed25519_dalek::Signer::sign(&EdSigningKey::from_bytes(&ed), b"sums");
         let mut sig = sign(&secret, b"sums").unwrap();
         sig[6..6 + ED_SIGNATURE_LEN].copy_from_slice(&bare.to_bytes());
 

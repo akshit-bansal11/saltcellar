@@ -54,8 +54,7 @@ impl KdfParams {
             Ok(())
         } else {
             Err(Error::Corrupt(
-                "The vault header has unsafe key-derivation settings, so it was not opened."
-                    .into(),
+                "The vault header has unsafe key-derivation settings, so it was not opened.".into(),
             ))
         }
     }
@@ -194,8 +193,7 @@ pub fn parse_recovery_key(text: &str) -> Option<Zeroizing<[u8; RECOVERY_BYTES]>>
             len += 1;
         }
     }
-    (chars == RECOVERY_CHARS && len == RECOVERY_BYTES && bits == 4 && acc & 0xF == 0)
-        .then_some(out)
+    (chars == RECOVERY_CHARS && len == RECOVERY_BYTES && bits == 4 && acc & 0xF == 0).then_some(out)
 }
 
 #[cfg(test)]

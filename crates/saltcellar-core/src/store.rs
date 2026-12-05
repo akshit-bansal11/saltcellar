@@ -244,7 +244,9 @@ fn sync_dir(_path: &Path) -> std::io::Result<()> {
 mod tests {
     use super::*;
 
-    fn vars(pairs: &'static [(&'static str, &'static str)]) -> impl Fn(&'static str) -> Option<OsString> {
+    fn vars(
+        pairs: &'static [(&'static str, &'static str)],
+    ) -> impl Fn(&'static str) -> Option<OsString> {
         move |name| {
             pairs
                 .iter()

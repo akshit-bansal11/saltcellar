@@ -154,8 +154,9 @@ fn status(state: State<'_, AppState>) -> Status {
             problem: String::new(),
         },
         None => Status {
-            problem: "Saltcellar cannot find a folder for its data. Set SALTCELLAR_DIR to choose one."
-                .into(),
+            problem:
+                "Saltcellar cannot find a folder for its data. Set SALTCELLAR_DIR to choose one."
+                    .into(),
             ..Status::default()
         },
     }
@@ -201,7 +202,11 @@ fn recover(
     served(result)
 }
 
-fn recover_with(inner: &mut Inner, recovery_key: &str, new_master: &str) -> Result<Opened, Failure> {
+fn recover_with(
+    inner: &mut Inner,
+    recovery_key: &str,
+    new_master: &str,
+) -> Result<Opened, Failure> {
     let (session, fresh) = inner.store()?.recover(recovery_key, new_master)?;
     Ok(Opened {
         snapshot: inner.enter(session),
@@ -300,10 +305,18 @@ fn verify_download(app: AppHandle, window: WebviewWindow) -> Result<Option<Strin
         .unwrap_or_default();
     let read = |path: PathBuf| -> Result<Vec<u8>, Failure> {
         let size = fs::metadata(&path)
-            .map_err(|_| Failure::io(format!("{} was not found next to the download.", path.display())))?
+            .map_err(|_| {
+                Failure::io(format!(
+                    "{} was not found next to the download.",
+                    path.display()
+                ))
+            })?
             .len();
         if size > MAX_DOWNLOAD_BYTES {
-            return Err(Failure::new("bad-signature", "That file is too large to be a release."));
+            return Err(Failure::new(
+                "bad-signature",
+                "That file is too large to be a release.",
+            ));
         }
         fs::read(&path).map_err(|err| Failure::io(err.to_string()))
     };
@@ -410,7 +423,9 @@ fn delete_key(
 
 #[tauri::command(async)]
 fn delete_project(state: State<'_, AppState>, project: String) -> Result<Snapshot, Failure> {
-    mutate(&state, |session| session.delete_project(&project).map(|_| ()))
+    mutate(&state, |session| {
+        session.delete_project(&project).map(|_| ())
+    })
 }
 
 /// Deletes every key, and the `.bak` beside the vault. Re-asks the password.

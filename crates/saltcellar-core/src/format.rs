@@ -24,7 +24,7 @@
 
 use crate::{
     Error, Result,
-    crypto::{KdfParams, KEY_LEN, NONCE_LEN, SALT_LEN, TAG_LEN},
+    crypto::{KEY_LEN, KdfParams, NONCE_LEN, SALT_LEN, TAG_LEN},
     error::corrupt,
 };
 
@@ -279,8 +279,14 @@ mod tests {
         };
 
         assert_ne!(base, slot_aad(cheaper, SlotKind::Password, &[1; SALT_LEN]));
-        assert_ne!(base, slot_aad(KdfParams::DEFAULT, SlotKind::Recovery, &[1; SALT_LEN]));
-        assert_ne!(base, slot_aad(KdfParams::DEFAULT, SlotKind::Password, &[2; SALT_LEN]));
+        assert_ne!(
+            base,
+            slot_aad(KdfParams::DEFAULT, SlotKind::Recovery, &[1; SALT_LEN])
+        );
+        assert_ne!(
+            base,
+            slot_aad(KdfParams::DEFAULT, SlotKind::Password, &[2; SALT_LEN])
+        );
     }
 
     proptest! {

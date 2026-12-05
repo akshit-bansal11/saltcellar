@@ -66,8 +66,8 @@ fn argon2id_matches_rfc_9106() {
         .data(AssociatedData::new(&[0x04; 12]).unwrap())
         .build()
         .unwrap();
-    let argon = Argon2::new_with_secret(&[0x03; 8], Algorithm::Argon2id, Version::V0x13, params)
-        .unwrap();
+    let argon =
+        Argon2::new_with_secret(&[0x03; 8], Algorithm::Argon2id, Version::V0x13, params).unwrap();
     let mut tag = [0u8; 32];
     argon
         .hash_password_into(&[0x01; 32], &[0x02; 16], &mut tag)

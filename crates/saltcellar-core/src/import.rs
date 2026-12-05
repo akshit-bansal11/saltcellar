@@ -79,7 +79,9 @@ pub(crate) fn parse_header(bytes: &[u8]) -> Result<LegacyFile> {
     let file: LegacyFile = serde_json::from_slice(bytes)
         .map_err(|_| corrupt("This file is not a Saltcellar 1.x vault or backup."))?;
     if file.format != FORMAT {
-        return Err(corrupt("This file is not a Saltcellar 1.x vault or backup."));
+        return Err(corrupt(
+            "This file is not a Saltcellar 1.x vault or backup.",
+        ));
     }
     if !(1..=3).contains(&file.version) {
         return Err(corrupt(
@@ -123,7 +125,8 @@ pub(crate) fn open_legacy(bytes: &[u8], password: &str) -> Result<Vec<Entry>> {
     let plain = match &file.key {
         Some(sealed_key) if file.version == 3 => {
             let aad = format!("{FORMAT}|3|password|{params}|{}", file.salt);
-            let dek = gcm_open(&kek, sealed_key, aad.as_bytes())?.ok_or(Error::WrongBackupPassword)?;
+            let dek =
+                gcm_open(&kek, sealed_key, aad.as_bytes())?.ok_or(Error::WrongBackupPassword)?;
             let dek: [u8; KEY_LEN] = dek
                 .as_slice()
                 .try_into()
@@ -142,7 +145,11 @@ pub(crate) fn open_legacy(bytes: &[u8], password: &str) -> Result<Vec<Entry>> {
     Ok(std::mem::take(&mut body.entries))
 }
 
-fn gcm_open(key: &[u8; KEY_LEN], sealed: &Sealed, aad: &[u8]) -> Result<Option<Zeroizing<Vec<u8>>>> {
+fn gcm_open(
+    key: &[u8; KEY_LEN],
+    sealed: &Sealed,
+    aad: &[u8],
+) -> Result<Option<Zeroizing<Vec<u8>>>> {
     let nonce: [u8; GCM_NONCE_LEN] = unb64(&sealed.nonce)?
         .try_into()
         .map_err(|_| corrupt("This backup has a damaged nonce."))?;
@@ -175,7 +182,13 @@ mod tests {
     fn seal(key: &[u8; KEY_LEN], plain: &[u8], aad: &str) -> serde_json::Value {
         let nonce: [u8; GCM_NONCE_LEN] = crypto::random();
         let ct = Aes256Gcm::new(&(*key).into())
-            .encrypt(&Nonce::from(nonce), Payload { msg: plain, aad: aad.as_bytes() })
+            .encrypt(
+                &Nonce::from(nonce),
+                Payload {
+                    msg: plain,
+                    aad: aad.as_bytes(),
+                },
+            )
             .unwrap();
         serde_json::json!({ "nonce": STANDARD.encode(nonce), "ct": STANDARD.encode(ct) })
     }
@@ -210,7 +223,11 @@ mod tests {
             file["key"] = seal(&kek, &dek, &format!("lokey|3|password|{params}|{salt_b64}"));
             file["body"] = seal(&dek, &fake_body(), "lokey|3|body");
         } else {
-            file["body"] = seal(&kek, &fake_body(), &format!("lokey|{version}|{params}|{salt_b64}"));
+            file["body"] = seal(
+                &kek,
+                &fake_body(),
+                &format!("lokey|{version}|{params}|{salt_b64}"),
+            );
         }
         serde_json::to_vec(&file).unwrap()
     }
@@ -287,7 +304,13 @@ mod tests {
                 skipped: 1
             }
         );
-        assert_eq!(session.get("web", "DATABASE_URL").unwrap().value, "newer-here");
-        assert_eq!(session.get("default", "FAKE_TOKEN").unwrap().value, "not-a-real-secret-1");
+        assert_eq!(
+            session.get("web", "DATABASE_URL").unwrap().value,
+            "newer-here"
+        );
+        assert_eq!(
+            session.get("default", "FAKE_TOKEN").unwrap().value,
+            "not-a-real-secret-1"
+        );
     }
 }

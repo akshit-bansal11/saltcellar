@@ -61,7 +61,10 @@ mod imp {
             None => "All files\0*.*\0\0".to_owned(),
         };
         let filter = wide(&filter_text);
-        let extension = wide(&format!("{}\0", purpose.filter().map_or("", |(_, ext)| ext)));
+        let extension = wide(&format!(
+            "{}\0",
+            purpose.filter().map_or("", |(_, ext)| ext)
+        ));
         let mut buffer = vec![0u16; MAX_PATH_UNITS];
         for (slot, unit) in buffer.iter_mut().zip(initial.encode_utf16()) {
             *slot = unit;

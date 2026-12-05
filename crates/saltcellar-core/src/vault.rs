@@ -602,7 +602,9 @@ mod tests {
         let (_dir, store) = store();
         store.create(MASTER, false).unwrap();
         let mut session = store.unlock(MASTER).unwrap();
-        session.put("web", "TOKEN", "plain-text-marker-123").unwrap();
+        session
+            .put("web", "TOKEN", "plain-text-marker-123")
+            .unwrap();
 
         let bytes = fs::read(store.vault_path()).unwrap();
 
@@ -628,7 +630,10 @@ mod tests {
                 .slot(SlotKind::Password)
                 .and_then(|slot| unwrap_slot(&parsed, slot, &session.kek).ok().flatten())
                 .and_then(|dek| open_body(&parsed, &dek).ok());
-            assert!(opened.is_none(), "flipping byte {index} still opened the vault");
+            assert!(
+                opened.is_none(),
+                "flipping byte {index} still opened the vault"
+            );
         }
     }
 
@@ -674,7 +679,10 @@ mod tests {
         session.change_master(OTHER).unwrap();
         session.put("web", "A", "new").unwrap();
 
-        assert!(matches!(store.unlock(MASTER), Err(Error::WrongPassword { .. })));
+        assert!(matches!(
+            store.unlock(MASTER),
+            Err(Error::WrongPassword { .. })
+        ));
         let old = VaultFile::parse(&fs::read(&old_copy).unwrap()).unwrap();
         let slot = old.slot(SlotKind::Password).unwrap();
         let kek = crypto::derive_key(MASTER.as_bytes(), &slot.salt, old.kdf).unwrap();
@@ -718,7 +726,9 @@ mod tests {
         session.export(&backup).unwrap();
 
         let other_dir = tempfile::tempdir().unwrap();
-        let (restored, recovery) = Store::at(other_dir.path()).restore(&backup, MASTER).unwrap();
+        let (restored, recovery) = Store::at(other_dir.path())
+            .restore(&backup, MASTER)
+            .unwrap();
 
         assert_eq!(restored.get("web", "A").unwrap().value, "1");
         assert!(recovery.is_some());
